@@ -1,0 +1,25 @@
+# Python & Environment
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Environment Variables & Secrets
+.env
+employees.csv
+
+# Storage & Samples
+storage/
+samples/
+backend/storage/
+backend/samples/
+
+# Node & Frontend Build
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# PaddleOCR Cache & Temp
+.paddlex/

@@ -1,0 +1,240 @@
+import os
+from datetime import datetime, timezone
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query, Request
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+
+from backend.app.database import get_db
+from backend.app.models.employee import Employee, EmployeeRole
+from backend.app.models.document import Document, ProcessingStatus, VerificationStatus
+from backend.app.models.processing_job import ProcessingJob, JobStatus
+from backend.app.schemas.document import DocumentUploadResponse, DocumentListResponse, DocumentListItem
+from backend.app.routers.auth import get_current_employee, require_uploader
+from backend.app.services.validation_service import validate_document_file, ValidationError
+from backend.app.services.storage_service import save_document_file, sanitize_filename
+from backend.app.services.audit_service import log_audit
+
+router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
+
+@router.post("/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    request: Request,
+    file: UploadFile = File(...),
+    document_type: str = Form("RTC"),
+    current_employee: Employee = Depends(require_uploader),
+    db: Session = Depends(get_db),
+):
+    """Upload an RTC land record document (JPG, PNG, or PDF).
+    Restricted strictly to authenticated government employees with the UPLOADER role.
+    """
+    client_ip = request.client.host if request.client else "unknown"
+
+    # Enforce RTC document type restriction per specification
+    doc_type_clean = document_type.strip().upper()
+    if doc_type_clean != "RTC":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "INVALID_DOCUMENT_TYPE",
+                "message_en": "Only 'RTC' (Pahani) documents are supported in this release.",
+                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC' (ಪಹಣಿ) ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
+            },
+        )
+
+    # Read uploaded bytes
+    content = await file.read()
+    orig_filename = sanitize_filename(file.filename or "unknown.pdf")
+
+    # 1. Validation phase (State: VALIDATING)
+    try:
+        mime_type, ext = validate_document_file(content, orig_filename)
+    except ValidationError as ve:
+        # Audit log failed validation
+        log_audit(
+            db=db,
+            action="DOCUMENT_UPLOAD_FAILED",
+            employee_id=current_employee.id,
+            employee_code_attempted=current_employee.employee_id,
+            ip_address=client_ip,
+            details={
+                "filename": orig_filename,
+                "error_code": ve.error_code,
+                "reason": ve.details,
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=ve.to_dict(),
+        )
+
+    # 2. Storage phase: Save file securely outside public directory
+    try:
+        storage_path, file_hash, file_size = save_document_file(content, orig_filename)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error_code": "STORAGE_ERROR", "message_en": "Failed to persist document to storage.", "details": str(e)},
+        )
+
+    # 3. Persistence phase: Record in PostgreSQL with status OCR_PENDING
+    doc = Document(
+        document_type=doc_type_clean,
+        original_filename=orig_filename,
+        storage_path=storage_path,
+        file_hash=file_hash,
+        mime_type=mime_type,
+        file_size=file_size,
+        uploaded_by_id=current_employee.id,
+        processing_status=ProcessingStatus.OCR_PENDING,
+        verification_status=VerificationStatus.PENDING_VERIFICATION,
+    )
+    db.add(doc)
+    db.flush()
+
+    # 4. Enqueue background processing job
+    job = ProcessingJob(
+        document_id=doc.id,
+        status=JobStatus.PENDING,
+        attempts=0,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(doc)
+
+    # 5. Audit log successful upload
+    log_audit(
+        db=db,
+        action="DOCUMENT_UPLOADED",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={
+            "document_id": doc.id,
+            "filename": orig_filename,
+            "file_size": file_size,
+            "file_hash": file_hash,
+            "mime_type": mime_type,
+            "initial_status": doc.processing_status.value,
+        },
+    )
+
+    return doc
+
+@router.get("", response_model=DocumentListResponse)
+def list_documents(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    search: Optional[str] = Query(None),
+    current_employee: Employee = Depends(get_current_employee),
+    db: Session = Depends(get_db),
+):
+    """List documents with pagination and filters.
+    Uploaders see their own uploads; Verifiers see all documents.
+    """
+    query = db.query(Document)
+
+    # Role-based restriction: Uploaders only see documents they uploaded
+    if current_employee.role == EmployeeRole.UPLOADER:
+        query = query.filter(Document.uploaded_by_id == current_employee.id)
+
+    if status_filter:
+        query = query.filter(Document.processing_status == status_filter)
+
+    if search:
+        query = query.filter(Document.original_filename.ilike(f"%{search.strip()}%"))
+
+    total = query.count()
+    items = (
+        query.order_by(desc(Document.uploaded_at))
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    result_items = []
+    for d in items:
+        uploader_name = d.uploaded_by.full_name if d.uploaded_by else "Unknown"
+        result_items.append(
+            DocumentListItem(
+                id=d.id,
+                document_type=d.document_type,
+                original_filename=d.original_filename,
+                file_size=d.file_size,
+                processing_status=d.processing_status,
+                verification_status=d.verification_status,
+                uploaded_at=d.uploaded_at,
+                uploader_name=uploader_name,
+                assigned_verifier_id=d.assigned_verifier_id,
+            )
+        )
+
+    return DocumentListResponse(
+        total=total,
+        items=result_items,
+        page=page,
+        page_size=page_size,
+    )
+
+@router.get("/{document_id}")
+def get_document(
+    document_id: str,
+    current_employee: Employee = Depends(get_current_employee),
+    db: Session = Depends(get_db),
+):
+    """Get metadata for a single document."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this document")
+
+    return {
+        "id": doc.id,
+        "document_type": doc.document_type,
+        "original_filename": doc.original_filename,
+        "file_size": doc.file_size,
+        "file_hash": doc.file_hash,
+        "mime_type": doc.mime_type,
+        "processing_status": doc.processing_status,
+        "verification_status": doc.verification_status,
+        "uploaded_at": doc.uploaded_at,
+        "uploader_name": doc.uploaded_by.full_name if doc.uploaded_by else None,
+    }
+
+@router.get("/{document_id}/file")
+def get_document_file(
+    document_id: str,
+    current_employee: Employee = Depends(get_current_employee),
+    db: Session = Depends(get_db),
+):
+    """Secure, authenticated file download/view endpoint.
+    Uploaders can only view their own uploads. Verifiers can view any document.
+    No public access allowed.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    # Access control
+    if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: You do not have permission to view this document",
+        )
+
+    if not os.path.exists(doc.storage_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document file not found on storage server",
+        )
+
+    return FileResponse(
+        path=doc.storage_path,
+        media_type=doc.mime_type,
+        filename=doc.original_filename,
+        content_disposition_type="inline",
+    )

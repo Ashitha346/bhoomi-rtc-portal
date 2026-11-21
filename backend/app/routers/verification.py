@@ -1,0 +1,535 @@
+import os
+import io
+from datetime import datetime, timezone
+from typing import List, Optional
+import pymupdf
+
+from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+
+from backend.app.database import get_db
+from backend.app.models.employee import Employee, EmployeeRole
+from backend.app.models.document import Document, ProcessingStatus, VerificationStatus
+from backend.app.models.processing_job import ProcessingJob, JobStatus
+from backend.app.models.ocr_result import OCRResult
+from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
+from backend.app.models.document_field import DocumentField
+from backend.app.models.verification_history import VerificationHistory
+from backend.app.schemas.verification import (
+    VerificationQueueResponse,
+    VerificationQueueItem,
+    VerificationWorkspaceResponse,
+    DocumentFieldDetail,
+    VerificationSaveRequest,
+    VerificationReturnRequest,
+)
+from backend.app.routers.auth import require_verifier
+from backend.app.services.audit_service import log_audit
+
+router = APIRouter(prefix="/api/v1/verification", tags=["Verification"])
+
+MANDATORY_FIELD_KEYS = {
+    "survey_hissa",
+    "landowners",
+    "land_extent",
+    "location",
+    "mutation_number",
+    "crops",
+}
+
+@router.get("/queue", response_model=VerificationQueueResponse)
+def get_verification_queue(
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Retrieve queue of documents awaiting or under verification.
+    Restricted strictly to employees with VERIFIER role.
+    """
+    docs = (
+        db.query(Document)
+        .filter(
+            Document.processing_status.in_([
+                ProcessingStatus.PENDING_VERIFICATION,
+                ProcessingStatus.UNDER_VERIFICATION,
+                ProcessingStatus.EXTRACTION_COMPLETED,
+            ])
+        )
+        .order_by(desc(Document.uploaded_at))
+        .all()
+    )
+
+    items: List[VerificationQueueItem] = []
+    for d in docs:
+        # Count fields requiring human review
+        needs_review = (
+            db.query(DocumentField)
+            .filter(
+                DocumentField.document_id == d.id,
+                (DocumentField.requires_human_review == True) | (DocumentField.ocr_confidence < 0.40)
+            )
+            .count()
+        )
+
+        # Average OCR confidence from ocr_results
+        ocr_row = db.query(OCRResult).filter(OCRResult.document_id == d.id).first()
+        overall_conf = ocr_row.overall_confidence if ocr_row else None
+
+        verifier_name = d.assigned_verifier.full_name if d.assigned_verifier else None
+        uploader_name = d.uploaded_by.full_name if d.uploaded_by else None
+
+        items.append(
+            VerificationQueueItem(
+                id=d.id,
+                document_type=d.document_type,
+                original_filename=d.original_filename,
+                file_size=d.file_size,
+                uploaded_at=d.uploaded_at,
+                claimed_at=d.claimed_at,
+                assigned_verifier_id=d.assigned_verifier_id,
+                assigned_verifier_name=verifier_name,
+                processing_status=d.processing_status.value if hasattr(d.processing_status, "value") else str(d.processing_status),
+                verification_status=d.verification_status.value if hasattr(d.verification_status, "value") else str(d.verification_status),
+                uploader_name=uploader_name,
+                overall_confidence=overall_conf,
+                needs_review_count=needs_review,
+            )
+        )
+
+    return VerificationQueueResponse(total=len(items), items=items)
+
+@router.post("/documents/{document_id}/claim")
+def claim_document(
+    document_id: str,
+    request: Request,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Claim a document for verification.
+    Prevents another verifier from editing if already claimed by someone else.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    # Claim conflict check: If claimed by another verifier, reject
+    if doc.assigned_verifier_id and doc.assigned_verifier_id != current_employee.id:
+        claimed_by = doc.assigned_verifier.full_name if doc.assigned_verifier else "another verifier"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error_code": "DOCUMENT_ALREADY_CLAIMED",
+                "message_en": f"Document is already claimed and under review by {claimed_by}.",
+                "message_ka": f"ಈ ದಾಖಲೆಯನ್ನು ಈಗಾಗಲೇ {claimed_by} ಪರಿಶೀಲನೆಗಾಗಿ ತೆಗೆದುಕೊಂಡಿದ್ದಾರೆ.",
+                "assigned_verifier_id": doc.assigned_verifier_id,
+            },
+        )
+
+    # Assign to current verifier
+    doc.assigned_verifier_id = current_employee.id
+    doc.claimed_at = datetime.now(timezone.utc)
+    doc.processing_status = ProcessingStatus.UNDER_VERIFICATION
+    doc.verification_status = VerificationStatus.UNDER_VERIFICATION
+    db.commit()
+
+    log_audit(
+        db=db,
+        action="DOCUMENT_CLAIMED",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={"document_id": doc.id, "claimed_at": str(doc.claimed_at)},
+    )
+
+    return {
+        "status": "CLAIMED",
+        "document_id": doc.id,
+        "assigned_verifier_id": current_employee.id,
+        "assigned_verifier_name": current_employee.full_name,
+    }
+
+@router.get("/documents/{document_id}", response_model=VerificationWorkspaceResponse)
+def get_verification_workspace(
+    document_id: str,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Retrieve full data payload for verification workspace side-by-side view."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    # Determine page count
+    page_count = 1
+    if doc.mime_type == "application/pdf" and os.path.exists(doc.storage_path):
+        try:
+            pdf_doc = pymupdf.open(doc.storage_path)
+            page_count = len(pdf_doc)
+            pdf_doc.close()
+        except Exception:
+            page_count = 1
+
+    # Fetch document fields
+    fields_db = db.query(DocumentField).filter(DocumentField.document_id == doc.id).all()
+    fields_res = [
+        DocumentFieldDetail(
+            id=f.id,
+            field_key=f.field_key,
+            extracted_value=f.extracted_value,
+            normalized_value=f.normalized_value,
+            corrected_value=f.corrected_value,
+            ocr_confidence=f.ocr_confidence or 0.0,
+            validation_confidence=f.validation_confidence or 0.0,
+            requires_human_review=f.requires_human_review,
+            bbox=f.bbox,
+            page_number=f.page_number or 1,
+        )
+        for f in fields_db
+    ]
+
+    # Fetch landowners
+    rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
+    landowners_res = []
+    crops_res = []
+    if rtc:
+        for o in rtc.owners:
+            landowners_res.append({
+                "id": o.id,
+                "owner_name": o.owner_name,
+                "extent_acres": float(o.extent_acres) if o.extent_acres is not None else None,
+                "extent_guntas": float(o.extent_guntas) if o.extent_guntas is not None else None,
+                "sequence_no": o.sequence_no,
+            })
+        for c in rtc.crops:
+            crops_res.append({
+                "id": c.id,
+                "crop_name": c.crop_name,
+                "cultivated_acres": float(c.cultivated_acres) if c.cultivated_acres is not None else None,
+                "cultivated_guntas": float(c.cultivated_guntas) if c.cultivated_guntas is not None else None,
+                "season": c.season,
+            })
+
+    # Fetch history
+    history_db = (
+        db.query(VerificationHistory)
+        .filter(VerificationHistory.document_id == doc.id)
+        .order_by(desc(VerificationHistory.created_at))
+        .all()
+    )
+    history_res = [
+        {
+            "id": h.id,
+            "verifier_id": h.verifier_id,
+            "verifier_name": h.verifier.full_name if h.verifier else "Unknown",
+            "field_key": h.field_key,
+            "previous_value": h.previous_value,
+            "new_value": h.new_value,
+            "action": h.action,
+            "remarks": h.remarks,
+            "created_at": h.created_at.isoformat(),
+        }
+        for h in history_db
+    ]
+
+    return VerificationWorkspaceResponse(
+        document_id=doc.id,
+        original_filename=doc.original_filename,
+        document_type=doc.document_type,
+        mime_type=doc.mime_type,
+        file_size=doc.file_size,
+        uploaded_at=doc.uploaded_at,
+        claimed_at=doc.claimed_at,
+        assigned_verifier_id=doc.assigned_verifier_id,
+        assigned_verifier_name=doc.assigned_verifier.full_name if doc.assigned_verifier else None,
+        processing_status=doc.processing_status.value if hasattr(doc.processing_status, "value") else str(doc.processing_status),
+        verification_status=doc.verification_status.value if hasattr(doc.verification_status, "value") else str(doc.verification_status),
+        page_count=page_count,
+        fields=fields_res,
+        landowners=landowners_res,
+        crops=crops_res,
+        verification_history=history_res,
+    )
+
+@router.get("/documents/{document_id}/pages/{page_number}/image")
+def get_document_page_image(
+    document_id: str,
+    page_number: int = 1,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Render and serve a specific document page as an image (for PDF and image viewers)."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc or not os.path.exists(doc.storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document file not found")
+
+    if doc.mime_type == "application/pdf":
+        try:
+            pdf_doc = pymupdf.open(doc.storage_path)
+            idx = max(0, min(page_number - 1, len(pdf_doc) - 1))
+            page = pdf_doc[idx]
+            pix = page.get_pixmap(dpi=150)
+            img_bytes = pix.tobytes("png")
+            pdf_doc.close()
+            return Response(content=img_bytes, media_type="image/png")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to render PDF page: {str(e)}")
+    else:
+        # Standard image (JPG / PNG)
+        return FileResponse(
+            path=doc.storage_path,
+            media_type=doc.mime_type,
+            filename=f"page_{page_number}_{doc.original_filename}",
+        )
+
+@router.post("/documents/{document_id}/save-draft")
+def save_verification_draft(
+    document_id: str,
+    payload: VerificationSaveRequest,
+    request: Request,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Save in-progress verification draft. Document remains in UNDER_VERIFICATION."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    # Access conflict check
+    if doc.assigned_verifier_id and doc.assigned_verifier_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Document is claimed by another verifier")
+
+    # Ensure document is claimed by current verifier
+    doc.assigned_verifier_id = current_employee.id
+    doc.processing_status = ProcessingStatus.UNDER_VERIFICATION
+    doc.verification_status = VerificationStatus.UNDER_VERIFICATION
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    # Update DocumentField corrections
+    for f in payload.fields:
+        field_row = db.query(DocumentField).filter(
+            DocumentField.document_id == doc.id,
+            DocumentField.field_key == f.field_key
+        ).first()
+        if field_row:
+            old_val = field_row.corrected_value or field_row.normalized_value
+            field_row.corrected_value = f.corrected_value
+            if old_val != f.corrected_value:
+                # Add history entry for change
+                history = VerificationHistory(
+                    document_id=doc.id,
+                    verifier_id=current_employee.id,
+                    field_key=f.field_key,
+                    previous_value=old_val,
+                    new_value=f.corrected_value,
+                    action="SAVE_DRAFT",
+                    remarks=payload.remarks,
+                )
+                db.add(history)
+
+    # Update child tables
+    rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
+    if rtc:
+        if payload.landowners is not None:
+            db.query(RTCLandowner).filter(RTCLandowner.rtc_record_id == rtc.id).delete()
+            for lo in payload.landowners:
+                db.add(RTCLandowner(
+                    rtc_record_id=rtc.id,
+                    owner_name=lo.owner_name,
+                    extent_acres=lo.extent_acres,
+                    extent_guntas=lo.extent_guntas,
+                    sequence_no=lo.sequence_no,
+                ))
+        if payload.crops is not None:
+            db.query(RTCCrop).filter(RTCCrop.rtc_record_id == rtc.id).delete()
+            for cr in payload.crops:
+                db.add(RTCCrop(
+                    rtc_record_id=rtc.id,
+                    crop_name=cr.crop_name,
+                    cultivated_acres=cr.cultivated_acres,
+                    cultivated_guntas=cr.cultivated_guntas,
+                    season=cr.season,
+                ))
+
+    db.commit()
+
+    log_audit(
+        db=db,
+        action="VERIFICATION_DRAFT_SAVED",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={"document_id": doc.id, "remarks": payload.remarks},
+    )
+
+    return {"status": "DRAFT_SAVED", "document_id": doc.id}
+
+@router.post("/documents/{document_id}/submit")
+def submit_verification(
+    document_id: str,
+    payload: VerificationSaveRequest,
+    request: Request,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Submit final verification.
+    STRICT RULE: All six field groups must be explicitly reviewed and confirmed.
+    Never marks VERIFIED automatically.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if doc.assigned_verifier_id and doc.assigned_verifier_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Document is claimed by another verifier")
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    # Enforce confirmation of all 6 mandatory field groups
+    confirmed_keys = {f.field_key for f in payload.fields if f.is_confirmed}
+    missing_confirmations = MANDATORY_FIELD_KEYS - confirmed_keys
+    if missing_confirmations:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "UNREVIEWED_FIELDS_REMAINING",
+                "message_en": f"All six field groups must be reviewed and confirmed before submission. Unreviewed: {list(missing_confirmations)}",
+                "message_ka": f"ಸಲ್ಲಿಸುವ ಮೊದಲು ಎಲ್ಲಾ ಆರು ಕ್ಷೇತ್ರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ದೃಢೀಕರಿಸಬೇಕು. ಅಪೂರ್ಣ: {list(missing_confirmations)}",
+                "unreviewed_fields": list(missing_confirmations),
+            },
+        )
+
+    # 1. Update Document status to VERIFIED
+    doc.processing_status = ProcessingStatus.VERIFIED
+    doc.verification_status = VerificationStatus.VERIFIED
+
+    # 2. Update DocumentField values & record verification history
+    for f in payload.fields:
+        field_row = db.query(DocumentField).filter(
+            DocumentField.document_id == doc.id,
+            DocumentField.field_key == f.field_key
+        ).first()
+        if field_row:
+            old_val = field_row.corrected_value or field_row.normalized_value
+            new_val = f.corrected_value if f.corrected_value is not None else field_row.normalized_value
+            field_row.corrected_value = new_val
+            field_row.requires_human_review = False
+
+            # Add verification history record
+            history = VerificationHistory(
+                document_id=doc.id,
+                verifier_id=current_employee.id,
+                field_key=f.field_key,
+                previous_value=old_val,
+                new_value=new_val,
+                action="VERIFY",
+                remarks=payload.remarks,
+            )
+            db.add(history)
+
+    # 3. Update RTCRecord & child tables with verified values
+    rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
+    if rtc:
+        if payload.landowners is not None:
+            db.query(RTCLandowner).filter(RTCLandowner.rtc_record_id == rtc.id).delete()
+            for lo in payload.landowners:
+                db.add(RTCLandowner(
+                    rtc_record_id=rtc.id,
+                    owner_name=lo.owner_name,
+                    extent_acres=lo.extent_acres,
+                    extent_guntas=lo.extent_guntas,
+                    sequence_no=lo.sequence_no,
+                ))
+        if payload.crops is not None:
+            db.query(RTCCrop).filter(RTCCrop.rtc_record_id == rtc.id).delete()
+            for cr in payload.crops:
+                db.add(RTCCrop(
+                    rtc_record_id=rtc.id,
+                    crop_name=cr.crop_name,
+                    cultivated_acres=cr.cultivated_acres,
+                    cultivated_guntas=cr.cultivated_guntas,
+                    season=cr.season,
+                ))
+
+    db.commit()
+
+    # 4. Audit log verification completion
+    log_audit(
+        db=db,
+        action="VERIFICATION_COMPLETED",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={"document_id": doc.id, "remarks": payload.remarks},
+    )
+
+    return {
+        "status": "VERIFIED",
+        "document_id": doc.id,
+        "verification_status": "VERIFIED",
+    }
+
+@router.post("/documents/{document_id}/return")
+def return_for_reprocessing(
+    document_id: str,
+    payload: VerificationReturnRequest,
+    request: Request,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Return document for OCR reprocessing.
+    Sets status back to OCR_PENDING, enqueues a new ProcessingJob, and requires mandatory remarks.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if doc.assigned_verifier_id and doc.assigned_verifier_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Document is claimed by another verifier")
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    # Reset statuses
+    doc.processing_status = ProcessingStatus.OCR_PENDING
+    doc.verification_status = VerificationStatus.REPROCESS_REQUIRED
+    doc.assigned_verifier_id = None
+    doc.claimed_at = None
+
+    # Enqueue new background job
+    job = ProcessingJob(
+        document_id=doc.id,
+        status=JobStatus.PENDING,
+        attempts=0,
+    )
+    db.add(job)
+
+    # Record history
+    history = VerificationHistory(
+        document_id=doc.id,
+        verifier_id=current_employee.id,
+        field_key=None,
+        previous_value=None,
+        new_value=None,
+        action="RETURN_REPROCESS",
+        remarks=payload.remarks,
+    )
+    db.add(history)
+    db.commit()
+
+    log_audit(
+        db=db,
+        action="RETURNED_FOR_REPROCESSING",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={"document_id": doc.id, "remarks": payload.remarks, "new_job_id": job.id},
+    )
+
+    return {
+        "status": "RETURNED_FOR_REPROCESSING",
+        "document_id": doc.id,
+        "processing_status": "OCR_PENDING",
+    }
