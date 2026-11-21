@@ -1,0 +1,72 @@
+{
+  "survey_hissa": "55 / * / 2",
+  "land_extent": "7.05.00",
+  "location": {
+    "village": "Chikkanahalli",
+    "hobli": "Kasaba",
+    "taluk": "Mandya",
+    "district": "Mandya"
+  },
+  "landowners": [
+    {
+      "name": "BASAVEGOWDA",
+      "relationship": "S/o Doddaiah",
+      "extent": "2.15.00",
+      "khata": "205",
+      "share": "Share: 1/3"
+    },
+    {
+      "name": "KRISHNEGOWDA",
+      "relationship": "S/o Doddaiah",
+      "extent": "2.15.00",
+      "khata": "206",
+      "share": "Share: 1/3"
+    },
+    {
+      "name": "LINGEGOWDA",
+      "relationship": "S/o Doddaiah",
+      "extent": "2.15.00",
+      "khata": "207",
+      "share": "Share: 1/3"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 112/2009-2010",
+    "date": "30/12/2009"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Co-owners (jointly)",
+      "nature": "Self-cultivated",
+      "crop_name": "Paddy",
+      "irrigated_area": "5.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "2.05.00",
+      "mixed_crop": "-",
+      "total_area": "5.00.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Co-owners (jointly)",
+      "nature": "Self-cultivated",
+      "crop_name": "Ragi",
+      "irrigated_area": "2.05.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "5.00.00",
+      "mixed_crop": "-",
+      "total_area": "2.05.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Co-owners (jointly)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "7.05.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

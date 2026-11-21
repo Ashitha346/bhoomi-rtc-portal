@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "141 / * / 4",
+  "land_extent": "3.20.00",
+  "location": {
+    "village": "Hanagodu",
+    "hobli": "Hanagodu",
+    "taluk": "Hunsur",
+    "district": "Mysuru"
+  },
+  "landowners": [
+    {
+      "name": "GOWRAMMA",
+      "relationship": "W/o Madegowda",
+      "extent": "3.30.00",
+      "khata": "66",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 73/2016-2017",
+    "date": "12/10/2016"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Gowramma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Cotton",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "2.10.00",
+      "fallow_area": "1.10.00",
+      "mixed_crop": "Redgram",
+      "total_area": "2.10.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Gowramma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.20.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Gowramma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.20.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

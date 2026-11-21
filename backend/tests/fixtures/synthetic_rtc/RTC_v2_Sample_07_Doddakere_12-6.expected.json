@@ -1,0 +1,65 @@
+{
+  "survey_hissa": "12 / * / 6",
+  "land_extent": "6.15.00",
+  "location": {
+    "village": "Doddakere",
+    "hobli": "Belur",
+    "taluk": "Hassan",
+    "district": "Hassan"
+  },
+  "landowners": [
+    {
+      "name": "LAKSHMAMMA",
+      "relationship": "W/o Late Thimmegowda",
+      "extent": "3.07.00",
+      "khata": "91",
+      "share": "Share: 1/2"
+    },
+    {
+      "name": "DEVARAJ",
+      "relationship": "S/o Late Thimmegowda",
+      "extent": "3.07.00",
+      "khata": "92",
+      "share": "Share: 1/2"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 56/2011-2012",
+    "date": "07/08/2011"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Devaraj (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Coffee (perennial)",
+      "irrigated_area": "3.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.15.00",
+      "mixed_crop": "Pepper",
+      "total_area": "3.00.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Devaraj (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Areca nut (perennial)",
+      "irrigated_area": "3.15.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.00.00",
+      "mixed_crop": "-",
+      "total_area": "3.15.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Devaraj (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Areca nut (perennial)",
+      "irrigated_area": "3.15.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.00.00",
+      "mixed_crop": "-",
+      "total_area": "3.15.00"
+    }
+  ]
+}

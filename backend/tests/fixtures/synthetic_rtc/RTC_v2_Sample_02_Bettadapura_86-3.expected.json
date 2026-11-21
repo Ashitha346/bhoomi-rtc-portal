@@ -1,0 +1,65 @@
+{
+  "survey_hissa": "86 / * / 3",
+  "land_extent": "2.20.00",
+  "location": {
+    "village": "Bettadapura",
+    "hobli": "Bylakuppe",
+    "taluk": "Piriyapatna",
+    "district": "Mysuru"
+  },
+  "landowners": [
+    {
+      "name": "NAGARAJU",
+      "relationship": "S/o Boregowda",
+      "extent": "1.10.00",
+      "khata": "78",
+      "share": "Share: 1/2"
+    },
+    {
+      "name": "MAHADEVAMMA",
+      "relationship": "W/o Nagaraju",
+      "extent": "1.10.00",
+      "khata": "78",
+      "share": "Share: 1/2"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 17/2012-2013",
+    "date": "22/11/2012"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Nagaraju (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Paddy",
+      "irrigated_area": "2.20.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "2.20.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Nagaraju (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Tobacco",
+      "irrigated_area": "2.20.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "2.20.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Nagaraju (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "2.20.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

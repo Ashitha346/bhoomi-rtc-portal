@@ -1,0 +1,65 @@
+{
+  "survey_hissa": "98 / * / 5",
+  "land_extent": "3.08.00",
+  "location": {
+    "village": "Hirekodige",
+    "hobli": "Kasaba",
+    "taluk": "Chikkamagaluru",
+    "district": "Chikkamagaluru"
+  },
+  "landowners": [
+    {
+      "name": "FATHIMA BEE",
+      "relationship": "W/o Abdul Rahim",
+      "extent": "1.24.00",
+      "khata": "154",
+      "share": "Share: 1/2"
+    },
+    {
+      "name": "ABDUL RAHIM",
+      "relationship": "S/o Late Khader Sab",
+      "extent": "1.24.00",
+      "khata": "153",
+      "share": "Share: 1/2"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 33/2013-2014",
+    "date": "09/06/2013"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Abdul Rahim (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Paddy",
+      "irrigated_area": "3.08.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "3.08.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Abdul Rahim (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Ragi",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "1.20.00",
+      "fallow_area": "1.28.00",
+      "mixed_crop": "-",
+      "total_area": "1.20.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Abdul Rahim (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "3.08.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

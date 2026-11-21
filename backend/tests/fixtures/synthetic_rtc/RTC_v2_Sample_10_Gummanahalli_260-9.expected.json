@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "260 / * / 9",
+  "land_extent": "1.10.00",
+  "location": {
+    "village": "Gummanahalli",
+    "hobli": "Kasaba",
+    "taluk": "Bengaluru North",
+    "district": "Bengaluru Urban"
+  },
+  "landowners": [
+    {
+      "name": "SHANTHAMMA",
+      "relationship": "W/o Muniyappa",
+      "extent": "1.10.00",
+      "khata": "512",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 14/2017-2018",
+    "date": "25/04/2017"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Shanthamma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Marigold",
+      "irrigated_area": "1.10.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.10.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Shanthamma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Rose",
+      "irrigated_area": "1.10.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.10.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Shanthamma (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "1.10.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

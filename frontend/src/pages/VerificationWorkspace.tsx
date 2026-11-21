@@ -92,6 +92,9 @@ export const VerificationWorkspace: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [zoom, setZoom] = useState<number>(100);
   const [focusedFieldKey, setFocusedFieldKey] = useState<string | null>(null);
+  const [pageImageUrl, setPageImageUrl] = useState<string | null>(null);
+  const [imageLoading, setImageLoading] = useState<boolean>(false);
+  const [imageError, setImageError] = useState<string | null>(null);
 
   // Form Fields State
   const [formFields, setFormFields] = useState<Record<string, { value: string; confirmed: boolean }>>({
@@ -163,6 +166,51 @@ export const VerificationWorkspace: React.FC = () => {
   useEffect(() => {
     fetchWorkspace();
   }, [fetchWorkspace]);
+
+  // Authenticated page image fetching (convert blob to object URL)
+  useEffect(() => {
+    if (!token || !workspace?.document_id) return;
+    let active = true;
+    let objectUrl: string | null = null;
+
+    const fetchImage = async () => {
+      setImageLoading(true);
+      setImageError(null);
+      try {
+        const res = await fetch(
+          `http://localhost:8000/api/v1/verification/documents/${workspace.document_id}/pages/${currentPage}/image`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        if (!res.ok) {
+          throw new Error("Failed to load document page image");
+        }
+        const blob = await res.blob();
+        if (active) {
+          objectUrl = URL.createObjectURL(blob);
+          setPageImageUrl(objectUrl);
+        }
+      } catch (err: unknown) {
+        if (active) {
+          setImageError(err instanceof Error ? err.message : "Error loading page");
+        }
+      } finally {
+        if (active) {
+          setImageLoading(false);
+        }
+      }
+    };
+
+    fetchImage();
+
+    return () => {
+      active = false;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [token, workspace?.document_id, currentPage]);
 
   // Field change helpers
   const handleFieldChange = (key: string, val: string) => {
@@ -512,11 +560,23 @@ export const VerificationWorkspace: React.FC = () => {
               className="relative shadow-md transition-all duration-150 bg-white"
               style={{ width: `${zoom}%` }}
             >
-              <img
-                src={`http://localhost:8000/api/v1/verification/documents/${workspace.document_id}/pages/${currentPage}/image`}
-                alt="Document Page"
-                className="w-full h-auto object-contain block select-none"
-              />
+              {imageLoading && (
+                <div className="p-8 text-center text-xs text-gray-500 animate-pulse">
+                  {t.loadingWorkspace || "Loading document page..."}
+                </div>
+              )}
+              {imageError && (
+                <div className="p-8 text-center text-xs text-red-500 font-medium">
+                  {imageError}
+                </div>
+              )}
+              {pageImageUrl && !imageLoading && (
+                <img
+                  src={pageImageUrl}
+                  alt={`Document Page ${currentPage}`}
+                  className="w-full h-auto object-contain block select-none"
+                />
+              )}
 
               {/* Bounding Box Highlight Overlay */}
               {bboxData && selectedField?.page_number === currentPage && (

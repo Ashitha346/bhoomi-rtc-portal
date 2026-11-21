@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "203 / * / 7",
+  "land_extent": "1.25.00",
+  "location": {
+    "village": "Mugur",
+    "hobli": "Mugur",
+    "taluk": "T. Narasipura",
+    "district": "Mysuru"
+  },
+  "landowners": [
+    {
+      "name": "RAJAMMA",
+      "relationship": "W/o Late Chikkaiah",
+      "extent": "1.25.00",
+      "khata": "301",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 8/2015-2016",
+    "date": "04/05/2015"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Raju S/o Chikkaiah (tenant)",
+      "nature": "Tenant (Guttige)",
+      "crop_name": "Sugarcane",
+      "irrigated_area": "1.25.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.25.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Raju S/o Chikkaiah (tenant)",
+      "nature": "Tenant (Guttige)",
+      "crop_name": "Sugarcane (continuing)",
+      "irrigated_area": "1.25.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.25.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Raju S/o Chikkaiah (tenant)",
+      "nature": "Tenant (Guttige)",
+      "crop_name": "Sugarcane (continuing)",
+      "irrigated_area": "1.25.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.25.00"
+    }
+  ]
+}

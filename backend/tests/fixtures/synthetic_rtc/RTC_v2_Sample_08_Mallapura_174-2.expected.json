@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "174 / * / 2",
+  "land_extent": "2.05.00",
+  "location": {
+    "village": "Mallapura",
+    "hobli": "Kasaba",
+    "taluk": "Tumakuru",
+    "district": "Tumakuru"
+  },
+  "landowners": [
+    {
+      "name": "RANGANATH",
+      "relationship": "S/o Venkataramaiah",
+      "extent": "2.05.00",
+      "khata": "233",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 90/2019-2020",
+    "date": "14/02/2020"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Ranganath (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Groundnut",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "2.05.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "2.05.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Ranganath (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "2.05.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Ranganath (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "2.05.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

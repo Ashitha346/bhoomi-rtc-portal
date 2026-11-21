@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "319 / * / 1",
+  "land_extent": "4.32.00",
+  "location": {
+    "village": "Kollegal Hosur",
+    "hobli": "Kasaba",
+    "taluk": "Kollegal",
+    "district": "Chamarajanagar"
+  },
+  "landowners": [
+    {
+      "name": "MALLESHA",
+      "relationship": "S/o Mahadevaiah",
+      "extent": "5.00.00",
+      "khata": "410",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 25/2018-2019",
+    "date": "16/03/2019"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Mallesha (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Jowar",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "3.00.00",
+      "fallow_area": "1.32.00",
+      "mixed_crop": "-",
+      "total_area": "3.00.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Mallesha (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Bengal gram",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "1.32.00",
+      "fallow_area": "3.00.00",
+      "mixed_crop": "-",
+      "total_area": "1.32.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Mallesha (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "4.32.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}

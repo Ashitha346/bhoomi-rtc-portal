@@ -1,0 +1,58 @@
+{
+  "survey_hissa": "27 / * / 1",
+  "land_extent": "4.10.00",
+  "location": {
+    "village": "Kenchanahalli",
+    "hobli": "Kasaba",
+    "taluk": "Hunsur",
+    "district": "Mysuru"
+  },
+  "landowners": [
+    {
+      "name": "SIDDEGOWDA",
+      "relationship": "S/o Late Puttegowda",
+      "extent": "4.10.00",
+      "khata": "112",
+      "share": "Share: Full"
+    }
+  ],
+  "mutation": {
+    "mutation_number": "MR 41/2004-2005",
+    "date": "18/09/2004"
+  },
+  "crops": [
+    {
+      "season": "2020-2021 Monsoon (Kharif)",
+      "cultivator": "Siddegowda (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Maize",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "4.10.00",
+      "fallow_area": "0.00.00",
+      "mixed_crop": "-",
+      "total_area": "4.10.00"
+    },
+    {
+      "season": "2020-2021 Winter (Rabi)",
+      "cultivator": "Siddegowda (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "4.10.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    },
+    {
+      "season": "2020-2021 Summer",
+      "cultivator": "Siddegowda (owner)",
+      "nature": "Self-cultivated",
+      "crop_name": "Fallow",
+      "irrigated_area": "0.00.00",
+      "unirrigated_area": "0.00.00",
+      "fallow_area": "4.10.00",
+      "mixed_crop": "-",
+      "total_area": "0.00.00"
+    }
+  ]
+}
