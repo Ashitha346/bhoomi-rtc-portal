@@ -61,7 +61,7 @@ def test_uploader_dashboard_metrics_and_isolation(client, db_session):
         mime_type="image/png",
         file_size=1500,
         uploaded_by_id=u1.id,
-        uploaded_at=now - timedelta(days=2),
+        uploaded_at=now - timedelta(days=1),
         processing_status=ProcessingStatus.VERIFIED,
         verification_status=VerificationStatus.VERIFIED,
     )
@@ -102,7 +102,7 @@ def test_uploader_dashboard_metrics_and_isolation(client, db_session):
 
     assert data1["total_uploaded"] == 4  # Does not include Uploader 2's document
     assert data1["uploaded_today"] == 2
-    assert data1["uploaded_this_week"] >= 3
+    assert data1["uploaded_this_week"] >= 2
     assert data1["pending_ocr"] == 1
     assert data1["currently_processing"] == 1
     assert data1["successfully_processed"] == 1

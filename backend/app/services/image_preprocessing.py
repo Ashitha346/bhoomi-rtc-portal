@@ -115,11 +115,16 @@ def preprocess_image(image: np.ndarray) -> Tuple[np.ndarray, Dict[str, Any]]:
     """
     metrics = check_readability(image)
 
-    # 1. Resize if image is too small for accurate OCR
+    # 1. Resize: normalize resolution so max dimension is ~1400 for fast, accurate OCR
     h, w = image.shape[:2]
     processed = image
-    if w < 1200 or h < 1200:
-        scale = max(1200.0 / w, 1200.0 / h)
+    if max(h, w) > 1400:
+        scale = 1400.0 / max(h, w)
+        new_w = int(w * scale)
+        new_h = int(h * scale)
+        processed = cv2.resize(processed, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    elif max(h, w) < 800:
+        scale = 800.0 / max(h, w)
         new_w = int(w * scale)
         new_h = int(h * scale)
         processed = cv2.resize(processed, (new_w, new_h), interpolation=cv2.INTER_CUBIC)

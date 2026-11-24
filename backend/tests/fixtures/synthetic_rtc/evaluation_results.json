@@ -1,0 +1,752 @@
+{
+  "RTC_v2_Sample_01_Kenchanahalli_27-1.pdf": {
+    "filename": "RTC_v2_Sample_01_Kenchanahalli_27-1.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 153.78,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "27 / * / 1",
+        "expected": "27 / * / 1"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Kenchanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Hunsur",
+          "district": "Mysuru",
+          "extracted_value": "Mysuru; Hunsur; Kasaba; Kenchanahalli",
+          "normalized_value": "Village: Kenchanahalli, Hobli: Kasaba, Taluk: Hunsur",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            51,
+            154,
+            103,
+            172
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Kenchanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Hunsur",
+          "district": "Mysuru"
+        }
+      },
+      "land_extent": {
+        "extracted": "4.10.00",
+        "expected": "4.10.00"
+      },
+      "landowners": {
+        "extracted": [
+          "SIDDEGOWDA"
+        ],
+        "expected": [
+          "SIDDEGOWDA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 41/2004-2005",
+        "expected": "MR 41/2004-2005"
+      },
+      "crops": {
+        "extracted": [
+          "Maize",
+          "Fallow",
+          "Fallow"
+        ],
+        "expected": [
+          "Maize",
+          "Fallow",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_02_Bettadapura_86-3.pdf": {
+    "filename": "RTC_v2_Sample_02_Bettadapura_86-3.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 181.81,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "86 / * / 3",
+        "expected": "86 / * / 3"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Bettadapura",
+          "hobli": "Bylakuppe",
+          "taluk": "Piriyapatna",
+          "district": "Mysuru",
+          "extracted_value": "Mysuru; Piriyapatna; Bylakuppe; Bettadapura",
+          "normalized_value": "Village: Bettadapura, Hobli: Bylakuppe, Taluk: Piriyapatna",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            50,
+            152,
+            104,
+            173
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Bettadapura",
+          "hobli": "Bylakuppe",
+          "taluk": "Piriyapatna",
+          "district": "Mysuru"
+        }
+      },
+      "land_extent": {
+        "extracted": "2.20.00",
+        "expected": "2.20.00"
+      },
+      "landowners": {
+        "extracted": [
+          "NAGARAJU",
+          "MAHADEVAMMA"
+        ],
+        "expected": [
+          "NAGARAJU",
+          "MAHADEVAMMA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 17/2012-2013",
+        "expected": "MR 17/2012-2013"
+      },
+      "crops": {
+        "extracted": [
+          "Paddy",
+          "Tobacco",
+          "Fallow"
+        ],
+        "expected": [
+          "Paddy",
+          "Tobacco",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_03_Mugur_203-7.pdf": {
+    "filename": "RTC_v2_Sample_03_Mugur_203-7.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 160.12,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "203 / * / 7",
+        "expected": "203 / * / 7"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Mugur",
+          "hobli": "Mugur",
+          "taluk": "T. Narasipura",
+          "district": "Mysuru",
+          "extracted_value": "Mysuru; T. Narasipura; Mugur; Mugur",
+          "normalized_value": "Village: Mugur, Hobli: Mugur, Taluk: T. Narasipura",
+          "ocr_confidence": 0.9999,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            50,
+            151,
+            104,
+            172
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Mugur",
+          "hobli": "Mugur",
+          "taluk": "T. Narasipura",
+          "district": "Mysuru"
+        }
+      },
+      "land_extent": {
+        "extracted": "1.25.00",
+        "expected": "1.25.00"
+      },
+      "landowners": {
+        "extracted": [
+          "RAJAMMA"
+        ],
+        "expected": [
+          "RAJAMMA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 8/2015-2016",
+        "expected": "MR 8/2015-2016"
+      },
+      "crops": {
+        "extracted": [
+          "Sugarcane",
+          "Sugarcane (continuing)",
+          "Sugarcane (continuing)"
+        ],
+        "expected": [
+          "Sugarcane",
+          "Sugarcane (continuing)",
+          "Sugarcane (continuing)"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_04_Chikkanahalli_55-2.pdf": {
+    "filename": "RTC_v2_Sample_04_Chikkanahalli_55-2.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 191.66,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "55 / * / 2",
+        "expected": "55 / * / 2"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Chikkanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Mandya",
+          "district": "Mandya",
+          "extracted_value": "Mandya; Mandya; Kasaba; Chikkanahalli",
+          "normalized_value": "Village: Chikkanahalli, Hobli: Kasaba, Taluk: Mandya",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            50,
+            152,
+            106,
+            173
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Chikkanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Mandya",
+          "district": "Mandya"
+        }
+      },
+      "land_extent": {
+        "extracted": "7.05.00",
+        "expected": "7.05.00"
+      },
+      "landowners": {
+        "extracted": [
+          "BASAVEGOWDA",
+          "KRISHNEGOWDA",
+          "LINGEGOWDA"
+        ],
+        "expected": [
+          "BASAVEGOWDA",
+          "KRISHNEGOWDA",
+          "LINGEGOWDA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 112/2009-2010",
+        "expected": "MR 112/2009-2010"
+      },
+      "crops": {
+        "extracted": [
+          "Paddy",
+          "Ragi",
+          "Fallow"
+        ],
+        "expected": [
+          "Paddy",
+          "Ragi",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_05_Hanagodu_141-4.pdf": {
+    "filename": "RTC_v2_Sample_05_Hanagodu_141-4.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 153.56,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "141 / * / 4",
+        "expected": "141 / * / 4"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Hanagodu",
+          "hobli": "Hanagodu",
+          "taluk": "Hunsur",
+          "district": "Mysuru",
+          "extracted_value": "Mysuru; Hunsur; Hanagodu; Hanagodu",
+          "normalized_value": "Village: Hanagodu, Hobli: Hanagodu, Taluk: Hunsur",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            50,
+            151,
+            104,
+            172
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Hanagodu",
+          "hobli": "Hanagodu",
+          "taluk": "Hunsur",
+          "district": "Mysuru"
+        }
+      },
+      "land_extent": {
+        "extracted": "3.20.00",
+        "expected": "3.20.00"
+      },
+      "landowners": {
+        "extracted": [
+          "GOWRAMMA"
+        ],
+        "expected": [
+          "GOWRAMMA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 73/2016-2017",
+        "expected": "MR 73/2016-2017"
+      },
+      "crops": {
+        "extracted": [
+          "Cotton",
+          "Fallow",
+          "Fallow"
+        ],
+        "expected": [
+          "Cotton",
+          "Fallow",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_06_KollegalHosur_319-1.pdf": {
+    "filename": "RTC_v2_Sample_06_KollegalHosur_319-1.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 152.77,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "319 / * / 1",
+        "expected": "319 / * / 1"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Kollegal Hosur",
+          "hobli": "Kasaba",
+          "taluk": "Kollegal",
+          "district": "Chamarajanagar",
+          "extracted_value": "Chamarajanagar; Kollegal; Kasaba; Kollegal Hosur",
+          "normalized_value": "Village: Kollegal Hosur, Hobli: Kasaba, Taluk: Kollegal",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            52,
+            154,
+            159,
+            171
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Kollegal Hosur",
+          "hobli": "Kasaba",
+          "taluk": "Kollegal",
+          "district": "Chamarajanagar"
+        }
+      },
+      "land_extent": {
+        "extracted": "4.32.00",
+        "expected": "4.32.00"
+      },
+      "landowners": {
+        "extracted": [
+          "MALLESHA"
+        ],
+        "expected": [
+          "MALLESHA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 25/2018-2019",
+        "expected": "MR 25/2018-2019"
+      },
+      "crops": {
+        "extracted": [
+          "Jowar",
+          "Bengal gram",
+          "Fallow"
+        ],
+        "expected": [
+          "Jowar",
+          "Bengal gram",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_07_Doddakere_12-6.pdf": {
+    "filename": "RTC_v2_Sample_07_Doddakere_12-6.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 196.55,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "12 / * / 6",
+        "expected": "12 / * / 6"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Doddakere",
+          "hobli": "Belur",
+          "taluk": "Hassan",
+          "district": "Hassan",
+          "extracted_value": "Hassan; Hassan; Belur; Doddakere",
+          "normalized_value": "Village: Doddakere, Hobli: Belur, Taluk: Hassan",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            51,
+            153,
+            103,
+            171
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Doddakere",
+          "hobli": "Belur",
+          "taluk": "Hassan",
+          "district": "Hassan"
+        }
+      },
+      "land_extent": {
+        "extracted": "6.15.00",
+        "expected": "6.15.00"
+      },
+      "landowners": {
+        "extracted": [
+          "LAKSHMAMMA",
+          "DEVARAJ"
+        ],
+        "expected": [
+          "LAKSHMAMMA",
+          "DEVARAJ"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 56/2011-2012",
+        "expected": "MR 56/2011-2012"
+      },
+      "crops": {
+        "extracted": [
+          "Coffee (perennial)",
+          "Areca nut (perennial)",
+          "Areca nut (perennial)"
+        ],
+        "expected": [
+          "Coffee (perennial)",
+          "Areca nut (perennial)",
+          "Areca nut (perennial)"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_08_Mallapura_174-2.pdf": {
+    "filename": "RTC_v2_Sample_08_Mallapura_174-2.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 179.03,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "174 / * / 2",
+        "expected": "174 / * / 2"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Mallapura",
+          "hobli": "Kasaba",
+          "taluk": "Tumakuru",
+          "district": "Tumakuru",
+          "extracted_value": "Tumakuru; Tumakuru; Kasaba; Mallapura",
+          "normalized_value": "Village: Mallapura, Hobli: Kasaba, Taluk: Tumakuru",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            52,
+            155,
+            119,
+            169
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Mallapura",
+          "hobli": "Kasaba",
+          "taluk": "Tumakuru",
+          "district": "Tumakuru"
+        }
+      },
+      "land_extent": {
+        "extracted": "2.05.00",
+        "expected": "2.05.00"
+      },
+      "landowners": {
+        "extracted": [
+          "RANGANATH"
+        ],
+        "expected": [
+          "RANGANATH"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 90/2019-2020",
+        "expected": "MR 90/2019-2020"
+      },
+      "crops": {
+        "extracted": [
+          "Groundnut",
+          "Fallow",
+          "Fallow"
+        ],
+        "expected": [
+          "Groundnut",
+          "Fallow",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_09_Hirekodige_98-5.pdf": {
+    "filename": "RTC_v2_Sample_09_Hirekodige_98-5.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 174.67,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "98 / * / 5",
+        "expected": "98 / * / 5"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Hirekodige",
+          "hobli": "Kasaba",
+          "taluk": "Chikkamagaluru",
+          "district": "Chikkamagaluru",
+          "extracted_value": "Chikkamagaluru; Chikkamagaluru; Kasaba; Hirekodige",
+          "normalized_value": "Village: Hirekodige, Hobli: Kasaba, Taluk: Chikkamagaluru",
+          "ocr_confidence": 1.0,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            53,
+            155,
+            157,
+            169
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Hirekodige",
+          "hobli": "Kasaba",
+          "taluk": "Chikkamagaluru",
+          "district": "Chikkamagaluru"
+        }
+      },
+      "land_extent": {
+        "extracted": "3.08.00",
+        "expected": "3.08.00"
+      },
+      "landowners": {
+        "extracted": [
+          "FATHIMA BEE",
+          "ABDUL RAHIM"
+        ],
+        "expected": [
+          "FATHIMA BEE",
+          "ABDUL RAHIM"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 33/2013-2014",
+        "expected": "MR 33/2013-2014"
+      },
+      "crops": {
+        "extracted": [
+          "Paddy",
+          "Ragi",
+          "Fallow"
+        ],
+        "expected": [
+          "Paddy",
+          "Ragi",
+          "Fallow"
+        ]
+      }
+    }
+  },
+  "RTC_v2_Sample_10_Gummanahalli_260-9.pdf": {
+    "filename": "RTC_v2_Sample_10_Gummanahalli_260-9.pdf",
+    "status": "SUCCESS",
+    "duration_seconds": 157.75,
+    "accuracy": {
+      "survey_hissa": "correct",
+      "location": "correct",
+      "land_extent": "correct",
+      "landowners": "correct",
+      "mutation_number": "correct",
+      "crops": "correct"
+    },
+    "details": {
+      "survey_hissa": {
+        "extracted": "260 / * / 9",
+        "expected": "260 / * / 9"
+      },
+      "location": {
+        "extracted": {
+          "field_key": "location",
+          "village": "Gummanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Bengaluru North",
+          "district": "Bengaluru Urban",
+          "extracted_value": "Bengaluru Urban; Bengaluru North; Kasaba; Gummanahalli",
+          "normalized_value": "Village: Gummanahalli, Hobli: Kasaba, Taluk: Bengaluru North",
+          "ocr_confidence": 0.9999,
+          "validation_confidence": 1.0,
+          "requires_human_review": false,
+          "bbox": [
+            53,
+            155,
+            162,
+            169
+          ],
+          "page_number": 1
+        },
+        "expected": {
+          "village": "Gummanahalli",
+          "hobli": "Kasaba",
+          "taluk": "Bengaluru North",
+          "district": "Bengaluru Urban"
+        }
+      },
+      "land_extent": {
+        "extracted": "1.10.00",
+        "expected": "1.10.00"
+      },
+      "landowners": {
+        "extracted": [
+          "SHANTHAMMA"
+        ],
+        "expected": [
+          "SHANTHAMMA"
+        ]
+      },
+      "mutation_number": {
+        "extracted": "MR 14/2017-2018",
+        "expected": "MR 14/2017-2018"
+      },
+      "crops": {
+        "extracted": [
+          "Marigold",
+          "Rose",
+          "Fallow"
+        ],
+        "expected": [
+          "Marigold",
+          "Rose",
+          "Fallow"
+        ]
+      }
+    }
+  }
+}

@@ -14,10 +14,22 @@ def get_ocr_models():
     global _ocr_en, _ocr_ka
     if _ocr_en is None or _ocr_ka is None:
         from paddleocr import PaddleOCR
-        # Initialize English model (PP-OCRv6)
-        _ocr_en = PaddleOCR(lang="en", use_textline_orientation=True)
-        # Initialize Kannada model (PP-OCRv3 Kannada mobile)
-        _ocr_ka = PaddleOCR(lang="ka", use_textline_orientation=True)
+        # Initialize English model (PP-OCRv6 without slow UVDoc unwarping and with batching)
+        _ocr_en = PaddleOCR(
+            lang="en",
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            text_recognition_batch_size=16,
+        )
+        # Initialize Kannada model (PP-OCRv3 mobile)
+        _ocr_ka = PaddleOCR(
+            lang="ka",
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            text_recognition_batch_size=16,
+        )
     return _ocr_en, _ocr_ka
 
 def _parse_paddle_output(raw_res: Any, lang: str) -> List[Dict[str, Any]]:
