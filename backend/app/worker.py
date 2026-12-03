@@ -1,8 +1,12 @@
 import os
 import sys
 import time
+import logging
+from logging.handlers import RotatingFileHandler
 import argparse
-from datetime import datetime, timezone
+import threading
+import subprocess
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
 from sqlalchemy.orm import Session
@@ -14,10 +18,265 @@ from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
 from backend.app.models.document_field import DocumentField
+from backend.app.models.audit_log import AuditLog
 from backend.app.services.image_preprocessing import load_document_pages, preprocess_image
-from backend.app.services.ocr_service import run_page_ocr
+from backend.app.services.ocr_service import run_page_ocr, normalize_ocr_language
 from backend.app.services.extraction_service import RTCExtractor
 from backend.app.services.audit_service import log_audit
+
+logger = logging.getLogger("bhoomi.worker")
+
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_WORKER_LOG_PATH = os.path.join(_PROJECT_ROOT, "backend", "storage", "ocr_worker.log")
+
+_worker_lock = threading.Lock()
+_worker_thread: Optional[threading.Thread] = None
+_supervisor_thread: Optional[threading.Thread] = None
+_worker_proc: Optional[subprocess.Popen] = None
+_stop_event = threading.Event()
+_wakeup_event = threading.Event()
+_worker_state: Dict[str, Any] = {
+    "mode": "stopped",
+    "running": False,
+    "pid": None,
+    "restarts": 0,
+    "started_at": None,
+    "jobs_processed": 0,
+    "jobs_failed": 0,
+    "current_job_id": None,
+    "last_poll_at": None,
+    "last_error": None,
+}
+
+
+def configure_worker_logging(level: int = logging.INFO) -> None:
+    """Ensure worker and OCR loggers emit timestamped diagnostics to stdout and rotating log file."""
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    os.makedirs(os.path.dirname(_WORKER_LOG_PATH), exist_ok=True)
+    for name in ("bhoomi.worker", "bhoomi.ocr"):
+        target_logger = logging.getLogger(name)
+        target_logger.setLevel(level)
+        if not target_logger.handlers:
+            stream_handler = logging.StreamHandler(sys.stdout)
+            stream_handler.setFormatter(formatter)
+            target_logger.addHandler(stream_handler)
+
+            try:
+                file_handler = RotatingFileHandler(
+                    _WORKER_LOG_PATH,
+                    maxBytes=5 * 1024 * 1024,
+                    backupCount=3,
+                    encoding="utf-8",
+                )
+                file_handler.setFormatter(formatter)
+                target_logger.addHandler(file_handler)
+            except Exception:
+                pass
+            target_logger.propagate = False
+
+
+def wake_worker() -> None:
+    """Wake the embedded background OCR worker immediately when new work is queued."""
+    _wakeup_event.set()
+
+
+def get_worker_status() -> Dict[str, Any]:
+    """Return a snapshot of the background OCR worker's live runtime state."""
+    status = dict(_worker_state)
+    proc = _worker_proc
+    if proc is not None:
+        alive = proc.poll() is None
+        status["running"] = alive
+        status["pid"] = proc.pid if alive else None
+    return status
+
+
+def _get_document_ocr_language(db: Session, document_id: str) -> str:
+    """Resolve the requested OCR language from the document's upload audit record, defaulting to 'ka+en'."""
+    try:
+        logs = (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "DOCUMENT_UPLOADED")
+            .order_by(AuditLog.created_at.desc())
+            .all()
+        )
+        for entry in logs:
+            details = entry.details or {}
+            if str(details.get("document_id")) == str(document_id):
+                return normalize_ocr_language(details.get("ocr_language"))
+    except Exception:
+        logger.exception("Failed to read ocr_language for document %s; falling back to 'ka+en'.", document_id)
+    return "ka+en"
+
+
+def recover_pending_and_stale_jobs(
+    db: Session,
+    stale_after_seconds: int = 600,
+    include_all_processing: bool = False,
+) -> Dict[str, int]:
+    """Ensure no uploaded OCR_PENDING documents lack a PENDING job and recover stale interrupted PROCESSING jobs."""
+    recovered_stale = 0
+    failed_stale = 0
+    queued_orphans = 0
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=stale_after_seconds)
+
+    # 1. Recover interrupted / stale PROCESSING jobs
+    processing_jobs = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.status == JobStatus.PROCESSING)
+        .all()
+    )
+    for job in processing_jobs:
+        started_at = job.started_at
+        if started_at is not None and started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        is_stale = include_all_processing or (started_at is None) or (started_at <= cutoff)
+        if not is_stale:
+            continue
+
+        doc = db.query(Document).filter(Document.id == job.document_id).first()
+        if job.attempts < job.max_attempts:
+            job.status = JobStatus.PENDING
+            job.error_message = "Recovered stale OCR job after worker interruption."
+            if doc and doc.processing_status == ProcessingStatus.OCR_PROCESSING:
+                doc.processing_status = ProcessingStatus.OCR_PENDING
+            recovered_stale += 1
+            logger.warning(
+                "Recovered stale job %s (document=%s, attempts=%s/%s) back to PENDING.",
+                job.id,
+                job.document_id,
+                job.attempts,
+                job.max_attempts,
+            )
+        else:
+            job.status = JobStatus.FAILED
+            job.error_message = "OCR job exceeded max attempts after worker interruption."
+            if doc:
+                doc.processing_status = ProcessingStatus.PROCESSING_FAILED
+            failed_stale += 1
+            logger.error(
+                "Marked stale job %s (document=%s) as FAILED after %s attempts.",
+                job.id,
+                job.document_id,
+                job.attempts,
+            )
+            if doc:
+                log_audit(
+                    db=db,
+                    action="OCR_FAILED",
+                    employee_id=doc.uploaded_by_id,
+                    employee_code_attempted=doc.uploaded_by.employee_id if doc.uploaded_by else None,
+                    details={
+                        "document_id": doc.id,
+                        "job_id": job.id,
+                        "error": job.error_message,
+                    },
+                )
+
+    # 2. Enqueue missing ProcessingJob rows for any stuck OCR_PENDING or UPLOADED documents
+    pending_docs = (
+        db.query(Document)
+        .filter(Document.processing_status.in_([ProcessingStatus.OCR_PENDING, ProcessingStatus.UPLOADED]))
+        .all()
+    )
+    for doc in pending_docs:
+        active_job = (
+            db.query(ProcessingJob)
+            .filter(
+                ProcessingJob.document_id == doc.id,
+                ProcessingJob.status.in_([JobStatus.PENDING, JobStatus.PROCESSING]),
+            )
+            .first()
+        )
+        if not active_job:
+            if doc.processing_status == ProcessingStatus.UPLOADED:
+                doc.processing_status = ProcessingStatus.OCR_PENDING
+            new_job = ProcessingJob(
+                document_id=doc.id,
+                status=JobStatus.PENDING,
+                attempts=0,
+            )
+            db.add(new_job)
+            queued_orphans += 1
+            logger.info(
+                "Created missing PENDING processing job for stranded document %s (%s).",
+                doc.id,
+                doc.original_filename,
+            )
+
+    if recovered_stale or failed_stale or queued_orphans:
+        db.commit()
+
+    return {
+        "recovered_stale": recovered_stale,
+        "failed_stale": failed_stale,
+        "queued_orphans": queued_orphans,
+    }
+
+
+def retry_failed_job(db: Session, document_id: str, force: bool = False) -> Optional[ProcessingJob]:
+    """Safely re-queue a failed document for OCR processing."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        return None
+
+    active_job = (
+        db.query(ProcessingJob)
+        .filter(
+            ProcessingJob.document_id == doc.id,
+            ProcessingJob.status.in_([JobStatus.PENDING, JobStatus.PROCESSING]),
+        )
+        .first()
+    )
+    if active_job:
+        if (
+            active_job.status == JobStatus.PENDING
+            and doc.processing_status == ProcessingStatus.PROCESSING_FAILED
+        ):
+            doc.processing_status = ProcessingStatus.OCR_PENDING
+            db.commit()
+            db.refresh(active_job)
+        wake_worker()
+        return active_job
+
+    latest_failed = (
+        db.query(ProcessingJob)
+        .filter(
+            ProcessingJob.document_id == doc.id,
+            ProcessingJob.status == JobStatus.FAILED,
+        )
+        .order_by(ProcessingJob.scheduled_at.desc())
+        .first()
+    )
+    if latest_failed and not force and latest_failed.attempts >= latest_failed.max_attempts:
+        return None
+
+    doc.processing_status = ProcessingStatus.OCR_PENDING
+    if latest_failed and not force:
+        latest_failed.status = JobStatus.PENDING
+        latest_failed.error_message = None
+        latest_failed.started_at = None
+        latest_failed.completed_at = None
+        db.commit()
+        db.refresh(latest_failed)
+        wake_worker()
+        return latest_failed
+
+    retry_job = ProcessingJob(
+        document_id=doc.id,
+        status=JobStatus.PENDING,
+        attempts=0,
+    )
+    db.add(retry_job)
+    db.commit()
+    db.refresh(retry_job)
+    wake_worker()
+    return retry_job
+
 
 def process_single_job(db: Session, job: ProcessingJob) -> bool:
     """Process a single OCR and extraction job through the complete pipeline."""
@@ -26,15 +285,65 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         job.status = JobStatus.FAILED
         job.error_message = f"Associated document {job.document_id} not found."
         db.commit()
+        logger.error("Job %s failed: associated document %s not found.", job.id, job.document_id)
         return False
+
+    # Prevent duplicate concurrent processing of the same document
+    other_active = (
+        db.query(ProcessingJob)
+        .filter(
+            ProcessingJob.document_id == doc.id,
+            ProcessingJob.id != job.id,
+            ProcessingJob.status == JobStatus.PROCESSING,
+        )
+        .first()
+    )
+    if other_active:
+        logger.warning(
+            "Skipping job %s: document %s is already being processed by job %s.",
+            job.id,
+            doc.id,
+            other_active.id,
+        )
+        return False
+
+    # Avoid overwriting documents that already finished OCR and were not returned to OCR_PENDING
+    if doc.processing_status in {
+        ProcessingStatus.EXTRACTION_COMPLETED,
+        ProcessingStatus.PENDING_VERIFICATION,
+        ProcessingStatus.UNDER_VERIFICATION,
+        ProcessingStatus.VERIFIED,
+    }:
+        logger.info(
+            "Marking redundant job %s COMPLETED because document %s is already at %s.",
+            job.id,
+            doc.id,
+            doc.processing_status.value,
+        )
+        job.status = JobStatus.COMPLETED
+        job.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        return True
 
     try:
         # 1. Update status to OCR_PROCESSING
         job.status = JobStatus.PROCESSING
         job.started_at = datetime.now(timezone.utc)
         job.attempts += 1
+        job.error_message = None
         doc.processing_status = ProcessingStatus.OCR_PROCESSING
         db.commit()
+
+        ocr_language = _get_document_ocr_language(db, doc.id)
+        logger.info(
+            "[Stage 1/5] Processing OCR started | doc=%s file=%s job=%s attempt=%s/%s lang=%s",
+            doc.id,
+            doc.original_filename,
+            job.id,
+            job.attempts,
+            job.max_attempts,
+            ocr_language,
+        )
 
         # Audit log OCR start
         log_audit(
@@ -46,11 +355,14 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
                 "document_id": doc.id,
                 "job_id": job.id,
                 "filename": doc.original_filename,
+                "ocr_language": ocr_language,
+                "attempt": job.attempts,
             },
         )
 
         # 2. Render and preprocess document pages
         raw_pages = load_document_pages(doc.storage_path)
+        logger.info("[Stage 2/5] Loaded %s page(s) from %s", len(raw_pages), doc.storage_path)
         page_ocr_results: List[Dict[str, Any]] = []
 
         # Clear any prior OCR results if re-running
@@ -58,13 +370,31 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         db.commit()
 
         for page_num, page_img in raw_pages:
-            # OpenCV Preprocessing (readability, resize, denoise, contrast, deskew)
-            preprocessed_img, metrics = preprocess_image(page_img)
+            # Document-adaptive OpenCV Preprocessing
+            preprocessed_img, metrics = preprocess_image(page_img, language=ocr_language)
+            logger.info(
+                "[Stage 2/5] Preprocessed page %s/%s | doc=%s sharpness=%.2f steps=%s",
+                page_num,
+                len(raw_pages),
+                doc.id,
+                metrics.get("sharpness_score", 0.0),
+                metrics.get("preprocessing_applied", []),
+            )
 
-            # PaddleOCR Execution (English + Kannada models with raw outputs)
-            page_data = run_page_ocr(preprocessed_img, page_number=page_num)
+            # Language-aware OCR Execution (English / Kannada / Mixed)
+            page_data = run_page_ocr(preprocessed_img, page_number=page_num, language=ocr_language)
             page_data["preprocessing_metrics"] = metrics
             page_ocr_results.append(page_data)
+            logger.info(
+                "[Stage 3/5] OCR recognized page %s/%s | doc=%s engine=%s detected_lang=%s tokens=%s conf=%.4f",
+                page_num,
+                len(raw_pages),
+                doc.id,
+                page_data.get("ocr_engine"),
+                page_data.get("detected_language"),
+                len(page_data.get("bounding_boxes", [])),
+                page_data.get("overall_confidence", 0.0),
+            )
 
             # Store in ocr_results table
             ocr_record = OCRResult(
@@ -74,7 +404,7 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
                 bounding_boxes=page_data["bounding_boxes"],
                 detected_language=page_data["detected_language"],
                 overall_confidence=page_data["overall_confidence"],
-                ocr_engine="PaddleOCR",
+                ocr_engine=page_data.get("ocr_engine", "PaddleOCR"),
             )
             db.add(ocr_record)
         db.commit()
@@ -82,6 +412,7 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         # 3. Structured Field Extraction (6 field groups)
         extractor = RTCExtractor(page_ocr_results)
         extraction_res = extractor.extract_all()
+        logger.info("[Stage 4/5] Extracted structured RTC fields for document %s.", doc.id)
 
         # Clear prior extracted fields and records if re-running
         db.query(DocumentField).filter(DocumentField.document_id == doc.id).delete()
@@ -150,13 +481,15 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
 
         # 4. Status Transition: EXTRACTION_COMPLETED -> PENDING_VERIFICATION
         doc.processing_status = ProcessingStatus.EXTRACTION_COMPLETED
-        db.flush()
+        db.commit()
+        logger.info("[Stage 5/5] OCR Completed (EXTRACTION_COMPLETED) for document %s.", doc.id)
 
         doc.processing_status = ProcessingStatus.PENDING_VERIFICATION
         doc.verification_status = VerificationStatus.PENDING_VERIFICATION
         job.status = JobStatus.COMPLETED
         job.completed_at = datetime.now(timezone.utc)
         db.commit()
+        logger.info("[Stage 5/5] Transitioned document %s to PENDING_VERIFICATION (job=%s COMPLETED).", doc.id, job.id)
 
         # 5. Audit log OCR completion
         log_audit(
@@ -174,6 +507,7 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         return True
 
     except Exception as exc:
+        logger.exception("OCR pipeline failed for document %s (job=%s): %s", doc.id, job.id, exc)
         db.rollback()
         # Mark job as failed and store error details
         job.status = JobStatus.FAILED
@@ -190,9 +524,11 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
                 "document_id": doc.id,
                 "job_id": job.id,
                 "error": str(exc),
+                "attempt": job.attempts,
             },
         )
         return False
+
 
 def fetch_next_job(db: Session) -> Optional[ProcessingJob]:
     """Retrieve next PENDING job using FOR UPDATE SKIP LOCKED on PostgreSQL,
@@ -211,41 +547,207 @@ def fetch_next_job(db: Session) -> Optional[ProcessingJob]:
         db.rollback()
         return query.first()
 
-def run_worker(once: bool = False, poll_interval: float = 2.0) -> int:
-    """Run the OCR and extraction background worker loop."""
-    print(f"[*] Bhoomi RTC OCR Worker started (once={once}, poll_interval={poll_interval}s)")
-    jobs_processed = 0
 
-    while True:
-        db = SessionLocal()
-        try:
-            job = fetch_next_job(db)
-            if job:
-                print(f"[+] Claimed processing job {job.id} for document {job.document_id}")
-                success = process_single_job(db, job)
-                print(f"[✓] Job {job.id} completed. Success: {success}")
-                jobs_processed += 1
-            else:
+def _wait_or_stop(poll_interval: float) -> bool:
+    """Wait up to poll_interval seconds or until woken/stopped. Return True if stop requested."""
+    _wakeup_event.wait(timeout=poll_interval)
+    _wakeup_event.clear()
+    return _stop_event.is_set()
+
+
+def run_worker(
+    once: bool = False,
+    poll_interval: float = 2.0,
+    recover_all_processing_on_start: bool = False,
+) -> int:
+    """Run the OCR and extraction background worker loop."""
+    configure_worker_logging()
+    logger.info("Bhoomi RTC OCR Worker started (once=%s, poll_interval=%.1fs)", once, poll_interval)
+    _worker_state["running"] = True
+    _worker_state["started_at"] = datetime.now(timezone.utc).isoformat()
+    _worker_state["last_error"] = None
+    jobs_processed = 0
+    startup_recovery_done = False
+
+    try:
+        while not _stop_event.is_set():
+            db = SessionLocal()
+            try:
+                _worker_state["last_poll_at"] = datetime.now(timezone.utc).isoformat()
+
+                if not startup_recovery_done:
+                    recovery = recover_pending_and_stale_jobs(
+                        db,
+                        stale_after_seconds=600,
+                        include_all_processing=recover_all_processing_on_start,
+                    )
+                    if any(recovery.values()):
+                        logger.info("Worker startup recovery summary: %s", recovery)
+                    startup_recovery_done = True
+
+                job = fetch_next_job(db)
+                if job:
+                    _worker_state["current_job_id"] = str(job.id)
+                    logger.info("Claimed processing job %s for document %s", job.id, job.document_id)
+                    success = process_single_job(db, job)
+                    _worker_state["current_job_id"] = None
+                    if success:
+                        _worker_state["jobs_processed"] += 1
+                    else:
+                        _worker_state["jobs_failed"] += 1
+                    jobs_processed += 1
+                else:
+                    # Periodically sweep for orphaned OCR_PENDING docs or very stale PROCESSING jobs
+                    recover_pending_and_stale_jobs(db, stale_after_seconds=600, include_all_processing=False)
+                    if once:
+                        break
+                    _wait_or_stop(poll_interval)
+            except KeyboardInterrupt:
+                logger.info("Worker stopping on user interrupt...")
+                break
+            except Exception as e:
+                _worker_state["current_job_id"] = None
+                _worker_state["last_error"] = str(e)
+                logger.exception("Worker loop exception: %s", e)
                 if once:
                     break
-                time.sleep(poll_interval)
-        except KeyboardInterrupt:
-            print("\n[*] Worker stopping on user interrupt...")
-            break
-        except Exception as e:
-            print(f"[!] Worker exception: {e}")
-            if once:
-                break
-            time.sleep(poll_interval)
-        finally:
-            db.close()
+                _wait_or_stop(poll_interval)
+            finally:
+                db.close()
+    finally:
+        _worker_state["running"] = False
+        _worker_state["current_job_id"] = None
+        logger.info("Bhoomi RTC OCR Worker stopped (jobs_processed=%s).", jobs_processed)
 
     return jobs_processed
+
+
+def _spawn_worker_process(poll_interval: float) -> subprocess.Popen:
+    """Launch backend.app.worker in a dedicated Python subprocess so OCR never blocks FastAPI HTTP handling."""
+    env = os.environ.copy()
+    env.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "False")
+    env["PYTHONUNBUFFERED"] = "1"
+    python_path = env.get("PYTHONPATH", "")
+    if _PROJECT_ROOT not in python_path.split(os.pathsep):
+        env["PYTHONPATH"] = f"{_PROJECT_ROOT}{os.pathsep}{python_path}" if python_path else _PROJECT_ROOT
+
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        "backend.app.worker",
+        "--interval",
+        str(poll_interval),
+        "--recover-on-start",
+    ]
+    return subprocess.Popen(cmd, cwd=_PROJECT_ROOT, env=env)
+
+
+def _supervise_worker_subprocess(poll_interval: float) -> None:
+    """Keep the dedicated OCR worker subprocess alive and restart it automatically if it exits unexpectedly."""
+    global _worker_proc
+    while not _stop_event.wait(timeout=2.0):
+        with _worker_lock:
+            if _stop_event.is_set() or _worker_proc is None:
+                break
+            exit_code = _worker_proc.poll()
+            if exit_code is not None:
+                _worker_state["running"] = False
+                _worker_state["last_error"] = f"OCR worker subprocess exited unexpectedly with code {exit_code}"
+                logger.error(
+                    "OCR worker subprocess exited unexpectedly (code=%s). Restarting...",
+                    exit_code,
+                )
+                try:
+                    _worker_proc = _spawn_worker_process(poll_interval)
+                    _worker_state["running"] = True
+                    _worker_state["pid"] = _worker_proc.pid
+                    _worker_state["restarts"] += 1
+                    _worker_state["started_at"] = datetime.now(timezone.utc).isoformat()
+                    logger.info("Restarted OCR worker subprocess (pid=%s).", _worker_proc.pid)
+                except Exception as exc:
+                    _worker_state["last_error"] = str(exc)
+                    logger.exception("Failed to restart OCR worker subprocess: %s", exc)
+
+
+def start_background_worker(poll_interval: float = 1.5) -> Optional[subprocess.Popen]:
+    """Start the managed OCR background worker subprocess (and lightweight watchdog) if not already running."""
+    global _worker_proc, _supervisor_thread
+    with _worker_lock:
+        if _worker_proc is not None and _worker_proc.poll() is None:
+            return _worker_proc
+        configure_worker_logging()
+        _stop_event.clear()
+        _wakeup_event.clear()
+        try:
+            _worker_proc = _spawn_worker_process(poll_interval)
+            _worker_state["mode"] = "subprocess"
+            _worker_state["running"] = True
+            _worker_state["pid"] = _worker_proc.pid
+            _worker_state["started_at"] = datetime.now(timezone.utc).isoformat()
+            _worker_state["last_error"] = None
+            logger.info(
+                "Managed OCR background worker subprocess started (pid=%s, interval=%.1fs).",
+                _worker_proc.pid,
+                poll_interval,
+            )
+        except Exception as exc:
+            _worker_state["mode"] = "subprocess"
+            _worker_state["running"] = False
+            _worker_state["last_error"] = str(exc)
+            logger.exception("Failed to start managed OCR background worker subprocess: %s", exc)
+            raise
+
+        if _supervisor_thread is None or not _supervisor_thread.is_alive():
+            _supervisor_thread = threading.Thread(
+                target=_supervise_worker_subprocess,
+                kwargs={"poll_interval": poll_interval},
+                name="bhoomi-ocr-watchdog",
+                daemon=True,
+            )
+            _supervisor_thread.start()
+
+        return _worker_proc
+
+
+def stop_background_worker(timeout: float = 5.0) -> None:
+    """Terminate the managed OCR worker subprocess and stop any in-process worker thread cleanly."""
+    global _worker_proc, _worker_thread, _supervisor_thread
+    with _worker_lock:
+        _stop_event.set()
+        _wakeup_event.set()
+        if _worker_proc is not None:
+            if _worker_proc.poll() is None:
+                logger.info("Stopping OCR worker subprocess (pid=%s)...", _worker_proc.pid)
+                _worker_proc.terminate()
+                try:
+                    _worker_proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    logger.warning("OCR worker subprocess did not terminate cleanly; killing.")
+                    _worker_proc.kill()
+                    _worker_proc.wait(timeout=2.0)
+            _worker_proc = None
+        if _worker_thread is not None and _worker_thread.is_alive():
+            _worker_thread.join(timeout=timeout)
+        _worker_thread = None
+        _supervisor_thread = None
+        _worker_state["running"] = False
+        _worker_state["pid"] = None
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Bhoomi RTC OCR & Extraction Background Worker")
     parser.add_argument("--once", action="store_true", help="Process available pending jobs and exit")
-    parser.add_argument("--interval", type=float, default=2.0, help="Poll interval in seconds (default: 2.0)")
+    parser.add_argument("--interval", type=float, default=1.5, help="Poll interval in seconds (default: 1.5)")
+    parser.add_argument(
+        "--recover-on-start",
+        action="store_true",
+        help="Recover interrupted PROCESSING jobs back to PENDING on startup",
+    )
     args = parser.parse_args()
 
-    run_worker(once=args.once, poll_interval=args.interval)
+    run_worker(
+        once=args.once,
+        poll_interval=args.interval,
+        recover_all_processing_on_start=args.recover_on_start,
+    )

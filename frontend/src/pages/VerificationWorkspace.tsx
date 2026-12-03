@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, API_BASE } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { StatusBadge } from "../components/StatusBadge";
 import {
@@ -119,7 +119,7 @@ export const VerificationWorkspace: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/verification/documents/${documentId}`, {
+      const res = await fetch(`${API_BASE}/verification/documents/${documentId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
@@ -178,7 +178,7 @@ export const VerificationWorkspace: React.FC = () => {
       setImageError(null);
       try {
         const res = await fetch(
-          `http://localhost:8000/api/v1/verification/documents/${workspace.document_id}/pages/${currentPage}/image`,
+          `${API_BASE}/verification/documents/${workspace.document_id}/pages/${currentPage}/image`,
           {
             headers: { Authorization: `Bearer ${token}` },
           }
@@ -285,7 +285,7 @@ export const VerificationWorkspace: React.FC = () => {
         remarks: "Draft saved by verifier",
       };
 
-      const res = await fetch(`http://localhost:8000/api/v1/verification/documents/${documentId}/save-draft`, {
+      const res = await fetch(`${API_BASE}/verification/documents/${documentId}/save-draft`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -334,7 +334,7 @@ export const VerificationWorkspace: React.FC = () => {
         remarks: "Legally approved by verifier",
       };
 
-      const res = await fetch(`http://localhost:8000/api/v1/verification/documents/${documentId}/submit`, {
+      const res = await fetch(`${API_BASE}/verification/documents/${documentId}/submit`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -367,7 +367,7 @@ export const VerificationWorkspace: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/verification/documents/${documentId}/return`, {
+      const res = await fetch(`${API_BASE}/verification/documents/${documentId}/return`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -15,6 +15,8 @@ from backend.app.routers.auth import get_current_employee, require_uploader
 from backend.app.services.validation_service import validate_document_file, ValidationError
 from backend.app.services.storage_service import save_document_file, sanitize_filename
 from backend.app.services.audit_service import log_audit
+from backend.app.services.ocr_service import normalize_ocr_language
+from backend.app.worker import wake_worker, retry_failed_job
 
 router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
 
@@ -23,6 +25,7 @@ async def upload_document(
     request: Request,
     file: UploadFile = File(...),
     document_type: str = Form("RTC"),
+    ocr_language: str = Form("ka+en"),
     current_employee: Employee = Depends(require_uploader),
     db: Session = Depends(get_db),
 ):
@@ -40,6 +43,18 @@ async def upload_document(
                 "error_code": "INVALID_DOCUMENT_TYPE",
                 "message_en": "Only 'RTC' (Pahani) documents are supported in this release.",
                 "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC' (ಪಹಣಿ) ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
+            },
+        )
+
+    try:
+        normalized_ocr_lang = normalize_ocr_language(ocr_language)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "INVALID_OCR_LANGUAGE",
+                "message_en": "Unsupported OCR language. Choose 'en', 'ka', or 'ka+en'.",
+                "message_ka": "ಬೆಂಬಲಿಸದ ಒಸಿಆರ್ ಭಾಷೆ. 'en', 'ka', ಅಥವಾ 'ka+en' ಆಯ್ಕೆಮಾಡಿ.",
             },
         )
 
@@ -117,8 +132,11 @@ async def upload_document(
             "file_hash": file_hash,
             "mime_type": mime_type,
             "initial_status": doc.processing_status.value,
+            "ocr_language": normalized_ocr_lang,
         },
     )
+
+    wake_worker()
 
     return doc
 
@@ -192,6 +210,13 @@ def get_document(
     if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this document")
 
+    latest_job = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.document_id == doc.id)
+        .order_by(desc(ProcessingJob.scheduled_at))
+        .first()
+    )
+
     return {
         "id": doc.id,
         "document_type": doc.document_type,
@@ -203,6 +228,7 @@ def get_document(
         "verification_status": doc.verification_status,
         "uploaded_at": doc.uploaded_at,
         "uploader_name": doc.uploaded_by.full_name if doc.uploaded_by else None,
+        "error_message": latest_job.error_message if latest_job else None,
     }
 
 @router.get("/{document_id}/file")
@@ -238,3 +264,35 @@ def get_document_file(
         filename=doc.original_filename,
         content_disposition_type="inline",
     )
+
+
+@router.post("/{document_id}/retry")
+def retry_document_ocr(
+    document_id: str,
+    current_employee: Employee = Depends(get_current_employee),
+    db: Session = Depends(get_db),
+):
+    """Safely re-queue a failed document for OCR processing."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this document")
+
+    if doc.processing_status != ProcessingStatus.PROCESSING_FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Document is in status '{doc.processing_status.value}' and cannot be retried.",
+        )
+
+    job = retry_failed_job(db, document_id, force=True)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not enqueue retry job.")
+
+    return {
+        "document_id": doc.id,
+        "job_id": job.id,
+        "processing_status": ProcessingStatus.OCR_PENDING.value,
+        "job_status": job.status.value,
+    }

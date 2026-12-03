@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, API_BASE } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { StatusBadge } from "../components/StatusBadge";
 import {
@@ -45,6 +45,7 @@ export const UploaderDashboard: React.FC = () => {
 
   // Upload Form State
   const [documentType, setDocumentType] = useState("RTC");
+  const [ocrLanguage, setOcrLanguage] = useState("en");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export const UploaderDashboard: React.FC = () => {
   const fetchAnalytics = async () => {
     if (!token) return;
     try {
-      const res = await fetch("http://localhost:8000/api/v1/analytics/uploader", {
+      const res = await fetch(`${API_BASE}/analytics/uploader`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -70,7 +71,7 @@ export const UploaderDashboard: React.FC = () => {
     if (!token) return;
     setIsLoadingList(true);
     try {
-      const res = await fetch("http://localhost:8000/api/v1/documents?page=1&page_size=50", {
+      const res = await fetch(`${API_BASE}/documents?page=1&page_size=50`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -124,9 +125,10 @@ export const UploaderDashboard: React.FC = () => {
     const formData = new FormData();
     formData.append("file", selectedFile);
     formData.append("document_type", documentType);
+    formData.append("ocr_language", ocrLanguage);
 
     try {
-      const res = await fetch("http://localhost:8000/api/v1/documents/upload", {
+      const res = await fetch(`${API_BASE}/documents/upload`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -163,7 +165,7 @@ export const UploaderDashboard: React.FC = () => {
   const handleDownloadFile = async (docId: string, filename: string) => {
     if (!token) return;
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/documents/${docId}/file`, {
+      const res = await fetch(`${API_BASE}/documents/${docId}/file`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
@@ -352,6 +354,21 @@ export const UploaderDashboard: React.FC = () => {
               className="w-full sm:w-80 text-sm px-3 py-2 border border-gray-300 bg-gray-50 text-gray-900 rounded-none focus:outline-none focus:border-bhoomi-primary"
             >
               <option value="RTC">{t.documentTypeOptionRTC}</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-bhoomi-dark mb-1">
+              {t.ocrLanguageLabel}
+            </label>
+            <select
+              value={ocrLanguage}
+              onChange={(e) => setOcrLanguage(e.target.value)}
+              className="w-full sm:w-80 text-sm px-3 py-2 border border-gray-300 bg-gray-50 text-gray-900 rounded-none focus:outline-none focus:border-bhoomi-primary"
+            >
+              <option value="en">{t.ocrLanguageOptionEn}</option>
+              <option value="ka">{t.ocrLanguageOptionKa}</option>
+              <option value="ka+en">{t.ocrLanguageOptionMixed}</option>
             </select>
           </div>
 

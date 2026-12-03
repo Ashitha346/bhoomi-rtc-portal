@@ -14,7 +14,11 @@ from backend.app.models.audit_log import AuditLog
 from backend.app.services.image_preprocessing import preprocess_image, check_readability, deskew_image
 from backend.app.services.ocr_service import run_page_ocr
 from backend.app.services.extraction_service import RTCExtractor
-from backend.app.worker import process_single_job
+from backend.app.worker import (
+    process_single_job,
+    recover_pending_and_stale_jobs,
+    retry_failed_job,
+)
 
 def create_synthetic_rtc_image(width=1200, height=800) -> np.ndarray:
     """Generate a clearly labeled synthetic RTC image with English and Kannada fields."""
@@ -256,3 +260,85 @@ def test_worker_failure_handling(db_session):
     failure_log = db_session.query(AuditLog).filter_by(action="OCR_FAILED", employee_code_attempted="EMP_UP_TEST").first()
     assert failure_log is not None
     assert failure_log.details.get("document_id") == doc.id
+
+
+# --- Test 6: Recovery of Orphaned Pending Docs, Stale Jobs, Duplicate Prevention & Safe Retries ---
+def test_worker_recovery_duplicate_guard_and_retry(db_session, tmp_path):
+    uploader = db_session.query(Employee).filter_by(employee_id="EMP_UP_TEST").first()
+    synthetic_bgr = create_synthetic_rtc_image()
+    img_path = str(tmp_path / "recoverable_rtc.png")
+    Image.fromarray(synthetic_bgr).save(img_path)
+
+    # 1. Orphan OCR_PENDING document without any ProcessingJob
+    orphan_doc = Document(
+        document_type="RTC",
+        original_filename="orphan_rtc.png",
+        storage_path=img_path,
+        file_hash="hash_orphan",
+        mime_type="image/png",
+        file_size=os.path.getsize(img_path),
+        uploaded_by_id=uploader.id,
+        processing_status=ProcessingStatus.OCR_PENDING,
+        verification_status=VerificationStatus.PENDING_VERIFICATION,
+    )
+    db_session.add(orphan_doc)
+
+    # 2. Stale OCR_PROCESSING job from interrupted worker (attempts < max_attempts)
+    stale_doc = Document(
+        document_type="RTC",
+        original_filename="stale_rtc.png",
+        storage_path=img_path,
+        file_hash="hash_stale",
+        mime_type="image/png",
+        file_size=os.path.getsize(img_path),
+        uploaded_by_id=uploader.id,
+        processing_status=ProcessingStatus.OCR_PROCESSING,
+        verification_status=VerificationStatus.PENDING_VERIFICATION,
+    )
+    db_session.add(stale_doc)
+    db_session.flush()
+
+    stale_job = ProcessingJob(
+        document_id=stale_doc.id,
+        status=JobStatus.PROCESSING,
+        attempts=1,
+        max_attempts=3,
+    )
+    db_session.add(stale_job)
+    db_session.commit()
+
+    summary = recover_pending_and_stale_jobs(db_session, include_all_processing=True)
+    assert summary["queued_orphans"] == 1
+    assert summary["recovered_stale"] == 1
+
+    db_session.refresh(stale_doc)
+    db_session.refresh(stale_job)
+    assert stale_doc.processing_status == ProcessingStatus.OCR_PENDING
+    assert stale_job.status == JobStatus.PENDING
+
+    orphan_jobs = db_session.query(ProcessingJob).filter_by(document_id=orphan_doc.id).all()
+    assert len(orphan_jobs) == 1
+    assert orphan_jobs[0].status == JobStatus.PENDING
+
+    # 3. Duplicate active job guard
+    dup_job = ProcessingJob(document_id=stale_doc.id, status=JobStatus.PENDING)
+    db_session.add(dup_job)
+    stale_job.status = JobStatus.PROCESSING
+    db_session.commit()
+    assert process_single_job(db_session, dup_job) is False
+
+    # 4. Safe retry after failure
+    stale_job.status = JobStatus.FAILED
+    stale_job.error_message = "Simulated transient error"
+    stale_doc.processing_status = ProcessingStatus.PROCESSING_FAILED
+    db_session.commit()
+
+    retried = retry_failed_job(db_session, stale_doc.id)
+    assert retried is not None
+    assert retried.status == JobStatus.PENDING
+    db_session.refresh(stale_doc)
+    assert stale_doc.processing_status == ProcessingStatus.OCR_PENDING
+
+    assert process_single_job(db_session, retried) is True
+    db_session.refresh(stale_doc)
+    assert stale_doc.processing_status == ProcessingStatus.PENDING_VERIFICATION

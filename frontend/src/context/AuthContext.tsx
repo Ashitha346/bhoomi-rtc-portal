@@ -21,7 +21,7 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const API_BASE = "http://localhost:8000/api/v1";
+export const API_BASE = "http://127.0.0.1:8000/api/v1";
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("bhoomi_token"));
@@ -72,7 +72,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: "Login failed" }));
-      throw new Error(err.detail || "Authentication failed");
+      const msg = typeof err.detail === "string" ? err.detail : "Authentication failed";
+      throw new Error(msg);
     }
 
     const data = await res.json();

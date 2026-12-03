@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, API_BASE } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { StatusBadge } from "../components/StatusBadge";
 import {
@@ -86,7 +86,7 @@ export const VerifierDashboard: React.FC = () => {
     if (!token) return;
     setIsQueueLoading(true);
     try {
-      const res = await fetch("http://localhost:8000/api/v1/verification/queue", {
+      const res = await fetch(`${API_BASE}/verification/queue`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -104,7 +104,7 @@ export const VerifierDashboard: React.FC = () => {
   const fetchAnalytics = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetch("http://localhost:8000/api/v1/analytics/verifier", {
+      const res = await fetch(`${API_BASE}/analytics/verifier`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -128,7 +128,7 @@ export const VerifierDashboard: React.FC = () => {
       if (filterUploader) params.append("uploader_code", filterUploader);
       if (filterDocId) params.append("document_id", filterDocId);
 
-      const res = await fetch(`http://localhost:8000/api/v1/analytics/verifier/history?${params.toString()}`, {
+      const res = await fetch(`${API_BASE}/analytics/verifier/history?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -151,7 +151,7 @@ export const VerifierDashboard: React.FC = () => {
   const handleClaimAndOpen = async (docId: string) => {
     if (!token) return;
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/verification/documents/${docId}/claim`, {
+      const res = await fetch(`${API_BASE}/verification/documents/${docId}/claim`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });

@@ -27,6 +27,7 @@ from backend.app.schemas.verification import (
 )
 from backend.app.routers.auth import require_verifier
 from backend.app.services.audit_service import log_audit
+from backend.app.worker import wake_worker
 
 router = APIRouter(prefix="/api/v1/verification", tags=["Verification"])
 
@@ -518,6 +519,7 @@ def return_for_reprocessing(
     )
     db.add(history)
     db.commit()
+    wake_worker()
 
     log_audit(
         db=db,
