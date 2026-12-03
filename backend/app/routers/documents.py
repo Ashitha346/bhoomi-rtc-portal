@@ -16,6 +16,7 @@ from backend.app.services.validation_service import validate_document_file, Vali
 from backend.app.services.storage_service import save_document_file, sanitize_filename
 from backend.app.services.audit_service import log_audit
 from backend.app.services.ocr_service import normalize_ocr_language
+from backend.app.services.document_classifier import normalize_document_type
 from backend.app.worker import wake_worker, retry_failed_job
 
 router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
@@ -34,15 +35,16 @@ async def upload_document(
     """
     client_ip = request.client.host if request.client else "unknown"
 
-    # Enforce RTC document type restriction per specification
-    doc_type_clean = document_type.strip().upper()
-    if doc_type_clean != "RTC":
+    # Enforce supported document types: RTC, CADASTRAL_MAP, or AUTO
+    try:
+        doc_type_clean = normalize_document_type(document_type)
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "error_code": "INVALID_DOCUMENT_TYPE",
-                "message_en": "Only 'RTC' (Pahani) documents are supported in this release.",
-                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC' (ಪಹಣಿ) ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
+                "message_en": "Only 'RTC' and 'CADASTRAL_MAP' (or 'AUTO') documents are supported in this release.",
+                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC' ಮತ್ತು 'CADASTRAL_MAP' (ಅಥವಾ 'AUTO') ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
             },
         )
 

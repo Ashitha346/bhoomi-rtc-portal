@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useAuth, API_BASE } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { StatusBadge } from "../components/StatusBadge";
+import { CadastralMapViewer, type CadastralMapData, type CadastralParcelItem } from "../components/CadastralMapViewer";
 import {
   ArrowLeft,
   ZoomIn,
@@ -19,6 +20,7 @@ import {
   Trash2,
   History,
   Lock,
+  GitCompare,
 } from "lucide-react";
 
 interface DocumentFieldDetail {
@@ -66,6 +68,7 @@ interface WorkspaceData {
   fields: DocumentFieldDetail[];
   landowners: Landowner[];
   crops: Crop[];
+  cadastral_map?: CadastralMapData | null;
   verification_history: Array<{
     id: string;
     verifier_name: string;
@@ -109,6 +112,22 @@ export const VerificationWorkspace: React.FC = () => {
   const [landownersList, setLandownersList] = useState<Landowner[]>([]);
   const [cropsList, setCropsList] = useState<Crop[]>([]);
 
+  // Cadastral Map State
+  const [cadastralMeta, setCadastralMeta] = useState<{
+    district: string;
+    taluk: string;
+    hobli: string;
+    village: string;
+    scale_text: string;
+    north_arrow_detected: boolean;
+  }>({ district: "", taluk: "", hobli: "", village: "", scale_text: "", north_arrow_detected: false });
+  const [parcelsList, setParcelsList] = useState<CadastralParcelItem[]>([]);
+  const [selectedParcelIndex, setSelectedParcelIndex] = useState<number | null>(null);
+  const [rtcCandidates, setRtcCandidates] = useState<Array<any>>([]);
+  const [selectedRtcId, setSelectedRtcId] = useState<string>("");
+  const [comparisonResult, setComparisonResult] = useState<any>(null);
+  const [isComparing, setIsComparing] = useState<boolean>(false);
+
   // Reprocess Modal
   const [isReturnModalOpen, setIsReturnModalOpen] = useState<boolean>(false);
   const [returnRemarks, setReturnRemarks] = useState<string>("");
@@ -128,15 +147,25 @@ export const VerificationWorkspace: React.FC = () => {
       const data: WorkspaceData = await res.json();
       setWorkspace(data);
 
-      // Initialize form values from fields
-      const newFormFields: Record<string, { value: string; confirmed: boolean }> = {
-        survey_hissa: { value: "", confirmed: false },
-        landowners: { value: "", confirmed: false },
-        land_extent: { value: "", confirmed: false },
-        location: { value: "", confirmed: false },
-        mutation_number: { value: "", confirmed: false },
-        crops: { value: "", confirmed: false },
-      };
+      // Initialize form values from fields (RTC or Cadastral Map)
+      const isCadastral = data.document_type === "CADASTRAL_MAP";
+      const newFormFields: Record<string, { value: string; confirmed: boolean }> = isCadastral
+        ? {
+            cadastral_location: { value: "", confirmed: false },
+            survey_numbers: { value: "", confirmed: false },
+            boundaries_geometry: { value: "", confirmed: false },
+            map_extent_area: { value: "", confirmed: false },
+            geo_features: { value: "", confirmed: false },
+            orientation_scale: { value: "", confirmed: false },
+          }
+        : {
+            survey_hissa: { value: "", confirmed: false },
+            landowners: { value: "", confirmed: false },
+            land_extent: { value: "", confirmed: false },
+            location: { value: "", confirmed: false },
+            mutation_number: { value: "", confirmed: false },
+            crops: { value: "", confirmed: false },
+          };
 
       data.fields.forEach((f) => {
         newFormFields[f.field_key] = {
@@ -156,6 +185,35 @@ export const VerificationWorkspace: React.FC = () => {
           ? data.crops
           : [{ crop_name: "" }]
       );
+
+      if (isCadastral && data.cadastral_map) {
+        const cm = data.cadastral_map;
+        setCadastralMeta({
+          district: cm.district || "",
+          taluk: cm.taluk || "",
+          hobli: cm.hobli || "",
+          village: cm.village || "",
+          scale_text: cm.scale_text || "",
+          north_arrow_detected: Boolean(cm.north_arrow_detected),
+        });
+        setParcelsList(cm.parcels || []);
+        setSelectedParcelIndex(cm.parcels?.[0]?.parcel_index ?? null);
+
+        // Fetch RTC candidates for comparison
+        fetch(`${API_BASE}/cadastral/documents/${data.document_id}/compare-rtc`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((cData) => {
+            if (cData?.rtc_candidates) {
+              setRtcCandidates(cData.rtc_candidates);
+              if (cData.rtc_candidates.length > 0) {
+                setSelectedRtcId((prev) => prev || cData.rtc_candidates[0].document_id);
+              }
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Error fetching workspace");
     } finally {
@@ -274,7 +332,7 @@ export const VerificationWorkspace: React.FC = () => {
     if (!token || !documentId) return;
     setIsSubmitting(true);
     try {
-      const payload = {
+      const payload: any = {
         fields: Object.entries(formFields).map(([key, v]) => ({
           field_key: key,
           corrected_value: v.value,
@@ -284,6 +342,10 @@ export const VerificationWorkspace: React.FC = () => {
         crops: cropsList,
         remarks: "Draft saved by verifier",
       };
+      if (workspace?.document_type === "CADASTRAL_MAP") {
+        payload.cadastral_metadata = cadastralMeta;
+        payload.parcels = parcelsList;
+      }
 
       const res = await fetch(`${API_BASE}/verification/documents/${documentId}/save-draft`, {
         method: "POST",
@@ -317,13 +379,17 @@ export const VerificationWorkspace: React.FC = () => {
       return;
     }
 
-    if (!window.confirm("Are you sure you want to approve and legally certify this RTC land record?")) {
+    const confirmMsg =
+      workspace?.document_type === "CADASTRAL_MAP"
+        ? "Are you sure you want to approve and verify this digitized cadastral map?"
+        : "Are you sure you want to approve and legally certify this RTC land record?";
+    if (!window.confirm(confirmMsg)) {
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const payload = {
+      const payload: any = {
         fields: Object.entries(formFields).map(([key, v]) => ({
           field_key: key,
           corrected_value: v.value,
@@ -333,6 +399,10 @@ export const VerificationWorkspace: React.FC = () => {
         crops: cropsList,
         remarks: "Legally approved by verifier",
       };
+      if (workspace?.document_type === "CADASTRAL_MAP") {
+        payload.cadastral_metadata = cadastralMeta;
+        payload.parcels = parcelsList;
+      }
 
       const res = await fetch(`${API_BASE}/verification/documents/${documentId}/submit`, {
         method: "POST",
@@ -355,6 +425,66 @@ export const VerificationWorkspace: React.FC = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleCompareWithRtc = async () => {
+    if (!token || !documentId || !selectedRtcId) return;
+    setIsComparing(true);
+    try {
+      const res = await fetch(`${API_BASE}/cadastral/compare`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          rtc_document_id: selectedRtcId,
+          cadastral_document_id: documentId,
+          save_link: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.detail || "Comparison failed.");
+        return;
+      }
+      setComparisonResult(data);
+      if (data.matched_parcel_index) {
+        setSelectedParcelIndex(data.matched_parcel_index);
+      }
+    } catch {
+      alert("Error comparing RTC and cadastral map.");
+    } finally {
+      setIsComparing(false);
+    }
+  };
+
+  const handleParcelEdit = (parcelIdx: number, patch: Partial<CadastralParcelItem>) => {
+    setParcelsList((prev) =>
+      prev.map((p) => (p.parcel_index === parcelIdx ? { ...p, ...patch } : p))
+    );
+  };
+
+  const handleAddManualParcel = () => {
+    const nextIdx = parcelsList.length > 0 ? Math.max(...parcelsList.map((p) => p.parcel_index)) + 1 : 1;
+    setParcelsList((prev) => [
+      ...prev,
+      {
+        parcel_index: nextIdx,
+        survey_number: "",
+        hissa_number: "",
+        area_text: "",
+        area_acres: null,
+        area_guntas: null,
+        ocr_confidence: 1.0,
+        geometry_confidence: 0.0,
+        is_valid_geometry: false,
+        validation_notes: "Manually added by verifier",
+        requires_human_review: true,
+        is_verified: false,
+      },
+    ]);
+    setSelectedParcelIndex(nextIdx);
   };
 
   // Return for Reprocessing
@@ -498,111 +628,127 @@ export const VerificationWorkspace: React.FC = () => {
 
       {/* Main Workspace (Split Pane) */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Left Pane: Document Viewer */}
+        {/* Left Pane: Interactive Leaflet Cadastral Viewer OR RTC Document Viewer */}
         <div className="w-1/2 border-r border-bhoomi-border bg-gray-200 flex flex-col relative">
-          {/* Viewer Controls */}
-          <div className="bg-white/95 backdrop-blur px-3 py-2 border-b border-gray-300 flex items-center justify-between text-xs z-10 shrink-0">
-            <div className="flex items-center space-x-1">
-              <button
-                onClick={() => setZoom((z) => Math.max(50, z - 15))}
-                className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                title={t.zoomOut}
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="font-mono px-2 text-[11px] font-semibold text-gray-700">
-                {zoom}%
-              </span>
-              <button
-                onClick={() => setZoom((z) => Math.min(250, z + 15))}
-                className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                title={t.zoomIn}
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setZoom(100)}
-                className="px-2 py-1 text-[11px] font-medium hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                title={t.fitScreen}
-              >
-                <Maximize2 className="w-3 h-3 inline mr-1" />
-                100%
-              </button>
-            </div>
+          {workspace.document_type === "CADASTRAL_MAP" ? (
+            <CadastralMapViewer
+              imageUrl={pageImageUrl}
+              cadastralMap={
+                workspace.cadastral_map
+                  ? { ...workspace.cadastral_map, parcels: parcelsList }
+                  : null
+              }
+              selectedParcelIndex={selectedParcelIndex}
+              matchedParcelIndex={comparisonResult?.matched_parcel_index ?? null}
+              onSelectParcel={setSelectedParcelIndex}
+            />
+          ) : (
+            <>
+              {/* Viewer Controls */}
+              <div className="bg-white/95 backdrop-blur px-3 py-2 border-b border-gray-300 flex items-center justify-between text-xs z-10 shrink-0">
+                <div className="flex items-center space-x-1">
+                  <button
+                    onClick={() => setZoom((z) => Math.max(50, z - 15))}
+                    className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
+                    title={t.zoomOut}
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono px-2 text-[11px] font-semibold text-gray-700">
+                    {zoom}%
+                  </span>
+                  <button
+                    onClick={() => setZoom((z) => Math.min(250, z + 15))}
+                    className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
+                    title={t.zoomIn}
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setZoom(100)}
+                    className="px-2 py-1 text-[11px] font-medium hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
+                    title={t.fitScreen}
+                  >
+                    <Maximize2 className="w-3 h-3 inline mr-1" />
+                    100%
+                  </button>
+                </div>
 
-            {/* Page Navigation for Multi-page PDFs */}
-            {workspace.page_count > 1 && (
-              <div className="flex items-center space-x-2">
-                <button
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={currentPage <= 1}
-                  className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-medium text-[11px] text-gray-700">
-                  {t.pageLabel} {currentPage} {t.ofLabel} {workspace.page_count}
-                </span>
-                <button
-                  onClick={() => setCurrentPage((p) => Math.min(workspace.page_count, p + 1))}
-                  disabled={currentPage >= workspace.page_count}
-                  className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+                {/* Page Navigation for Multi-page PDFs */}
+                {workspace.page_count > 1 && (
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={currentPage <= 1}
+                      className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-medium text-[11px] text-gray-700">
+                      {t.pageLabel} {currentPage} {t.ofLabel} {workspace.page_count}
+                    </span>
+                    <button
+                      onClick={() => setCurrentPage((p) => Math.min(workspace.page_count, p + 1))}
+                      disabled={currentPage >= workspace.page_count}
+                      className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Document Canvas / Image Viewer */}
-          <div className="flex-1 overflow-auto p-4 flex items-start justify-center">
-            <div
-              className="relative shadow-md transition-all duration-150 bg-white"
-              style={{ width: `${zoom}%` }}
-            >
-              {imageLoading && (
-                <div className="p-8 text-center text-xs text-gray-500 animate-pulse">
-                  {t.loadingWorkspace || "Loading document page..."}
-                </div>
-              )}
-              {imageError && (
-                <div className="p-8 text-center text-xs text-red-500 font-medium">
-                  {imageError}
-                </div>
-              )}
-              {pageImageUrl && !imageLoading && (
-                <img
-                  src={pageImageUrl}
-                  alt={`Document Page ${currentPage}`}
-                  className="w-full h-auto object-contain block select-none"
-                />
-              )}
-
-              {/* Bounding Box Highlight Overlay */}
-              {bboxData && selectedField?.page_number === currentPage && (
+              {/* Document Canvas / Image Viewer */}
+              <div className="flex-1 overflow-auto p-4 flex items-start justify-center">
                 <div
-                  className="absolute border-2 border-red-500 bg-red-400/20 pointer-events-none rounded transition-all animate-pulse"
-                  style={{
-                    left: `${(bboxData[0][0] / 1200) * 100}%`,
-                    top: `${(bboxData[0][1] / 800) * 100}%`,
-                    width: `${((bboxData[1][0] - bboxData[0][0]) / 1200) * 100}%`,
-                    height: `${((bboxData[2][1] - bboxData[1][1]) / 800) * 100}%`,
-                  }}
-                />
-              )}
-            </div>
-          </div>
+                  className="relative shadow-md transition-all duration-150 bg-white"
+                  style={{ width: `${zoom}%` }}
+                >
+                  {imageLoading && (
+                    <div className="p-8 text-center text-xs text-gray-500 animate-pulse">
+                      {t.loadingWorkspace || "Loading document page..."}
+                    </div>
+                  )}
+                  {imageError && (
+                    <div className="p-8 text-center text-xs text-red-500 font-medium">
+                      {imageError}
+                    </div>
+                  )}
+                  {pageImageUrl && !imageLoading && (
+                    <img
+                      src={pageImageUrl}
+                      alt={`Document Page ${currentPage}`}
+                      className="w-full h-auto object-contain block select-none"
+                    />
+                  )}
+
+                  {/* Bounding Box Highlight Overlay */}
+                  {bboxData && selectedField?.page_number === currentPage && (
+                    <div
+                      className="absolute border-2 border-red-500 bg-red-400/20 pointer-events-none rounded transition-all animate-pulse"
+                      style={{
+                        left: `${(bboxData[0][0] / 1200) * 100}%`,
+                        top: `${(bboxData[0][1] / 800) * 100}%`,
+                        width: `${((bboxData[1][0] - bboxData[0][0]) / 1200) * 100}%`,
+                        height: `${((bboxData[2][1] - bboxData[1][1]) / 800) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Right Pane: 6 Field Groups Verification Form */}
+        {/* Right Pane: Cadastral Verification OR RTC 6 Field Groups Verification Form */}
         <div className="w-1/2 overflow-y-auto p-6 space-y-6 bg-white">
           <div className="flex items-center justify-between pb-3 border-b border-gray-200">
             <div>
               <h3 className="text-base font-bold text-bhoomi-dark">
-                {t.workspaceTitle}
+                {workspace.document_type === "CADASTRAL_MAP" ? t.cadastralWorkspaceTitle : t.workspaceTitle}
               </h3>
               <p className="text-xs text-gray-500">
-                {t.workspaceHelp}
+                {workspace.document_type === "CADASTRAL_MAP" ? t.cadastralWorkspaceHelp : t.workspaceHelp}
               </p>
             </div>
             {isLockedByOther && (
@@ -612,6 +758,272 @@ export const VerificationWorkspace: React.FC = () => {
               </span>
             )}
           </div>
+
+          {workspace.document_type === "CADASTRAL_MAP" ? (
+            <div className="space-y-5">
+              {/* Cadastral Accuracy & Boundary Summary */}
+              {workspace.cadastral_map && (
+                <div className="p-3 bg-bhoomi-bg/50 border border-bhoomi-border text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-bhoomi-dark">
+                    <span>
+                      Boundary Status: {workspace.cadastral_map.boundary_extraction_status} ({parcelsList.length} Parcels)
+                    </span>
+                    <span className="font-mono">
+                      OCR: {((workspace.cadastral_map.ocr_confidence || 0) * 100).toFixed(0)}% | Geometry:{" "}
+                      {((workspace.cadastral_map.geometry_confidence || 0) * 100).toFixed(0)}% | Combined:{" "}
+                      {((workspace.cadastral_map.overall_confidence || 0) * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  {(workspace.cadastral_map.warnings || []).map((w, idx) => (
+                    <div key={idx} className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 flex items-center space-x-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Map Jurisdiction Metadata Editor */}
+              <div className="p-4 border border-gray-200 space-y-3">
+                <div className="font-bold text-xs text-bhoomi-dark">Map Metadata & Scale</div>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">District</label>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={cadastralMeta.district}
+                      onChange={(e) => setCadastralMeta((m) => ({ ...m, district: e.target.value }))}
+                      className="w-full p-1.5 border border-gray-300 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.talukLabel}</label>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={cadastralMeta.taluk}
+                      onChange={(e) => setCadastralMeta((m) => ({ ...m, taluk: e.target.value }))}
+                      className="w-full p-1.5 border border-gray-300 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.hobliLabel}</label>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={cadastralMeta.hobli}
+                      onChange={(e) => setCadastralMeta((m) => ({ ...m, hobli: e.target.value }))}
+                      className="w-full p-1.5 border border-gray-300 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.villageLabel}</label>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={cadastralMeta.village}
+                      onChange={(e) => setCadastralMeta((m) => ({ ...m, village: e.target.value }))}
+                      className="w-full p-1.5 border border-gray-300 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">Scale</label>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={cadastralMeta.scale_text}
+                      onChange={(e) => setCadastralMeta((m) => ({ ...m, scale_text: e.target.value }))}
+                      className="w-full p-1.5 border border-gray-300 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-end pb-1.5">
+                    <label className="inline-flex items-center space-x-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isLockedByOther}
+                        checked={cadastralMeta.north_arrow_detected}
+                        onChange={(e) => setCadastralMeta((m) => ({ ...m, north_arrow_detected: e.target.checked }))}
+                      />
+                      <span>North Direction Detected</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Interactive Parcel List & Geometry Editor */}
+              <div className="p-4 border border-gray-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-xs text-bhoomi-dark">
+                    Extracted Parcels ({parcelsList.length})
+                  </span>
+                  {!isLockedByOther && (
+                    <button
+                      type="button"
+                      onClick={handleAddManualParcel}
+                      className="text-xs font-semibold text-bhoomi-primary hover:text-bhoomi-dark inline-flex items-center space-x-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Parcel</span>
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {parcelsList.map((p) => {
+                    const isSel = selectedParcelIndex === p.parcel_index;
+                    return (
+                      <div
+                        key={p.parcel_index}
+                        onClick={() => setSelectedParcelIndex(p.parcel_index)}
+                        className={`p-2.5 border text-xs cursor-pointer ${
+                          isSel ? "border-bhoomi-primary bg-bhoomi-bg/40" : "border-gray-200 bg-white"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="font-bold text-bhoomi-dark">
+                            Parcel #{p.parcel_index}{" "}
+                            {p.is_valid_geometry ? "• Valid Polygon" : "• Boundary Unverified"}
+                          </span>
+                          <span className="font-mono text-[11px] text-gray-600">
+                            OCR {(p.ocr_confidence * 100).toFixed(0)}% | Geom {(p.geometry_confidence * 100).toFixed(0)}%
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            disabled={isLockedByOther}
+                            placeholder={t.surveyNoLabel}
+                            value={p.survey_number || ""}
+                            onChange={(e) => handleParcelEdit(p.parcel_index, { survey_number: e.target.value })}
+                            className="p-1.5 border border-gray-300 text-xs"
+                          />
+                          <input
+                            type="text"
+                            disabled={isLockedByOther}
+                            placeholder={t.hissaNoLabel}
+                            value={p.hissa_number || ""}
+                            onChange={(e) => handleParcelEdit(p.parcel_index, { hissa_number: e.target.value })}
+                            className="p-1.5 border border-gray-300 text-xs"
+                          />
+                          <input
+                            type="text"
+                            disabled={isLockedByOther}
+                            placeholder="Area (e.g. 2A 15G)"
+                            value={p.area_text || ""}
+                            onChange={(e) => handleParcelEdit(p.parcel_index, { area_text: e.target.value })}
+                            className="p-1.5 border border-gray-300 text-xs"
+                          />
+                        </div>
+                        {p.validation_notes && (
+                          <div className="text-[10px] text-gray-500 mt-1">{p.validation_notes}</div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 6 Mandatory Cadastral Review Field Groups */}
+              {[
+                { key: "cadastral_location", label: "1. Jurisdiction / Location (ಜಿಲ್ಲೆ / ತಾಲ್ಲೂಕು / ಹೋಬಳಿ / ಗ್ರಾಮ)" },
+                { key: "survey_numbers", label: "2. Survey & Hissa Numbers (ಸರ್ವೆ ಮತ್ತು ಹಿಸ್ಸಾ ಸಂಖ್ಯೆಗಳು)" },
+                { key: "boundaries_geometry", label: "3. Parcel Boundaries & Geometry Validation (ಗಡಿ ರೇಖೆಗಳು)" },
+                { key: "map_extent_area", label: "4. Parcel Area / Extent (ವಿಸ್ತೀರ್ಣ)" },
+                { key: "geo_features", label: "5. Roads, Pathways & Water Bodies (ರಸ್ತೆ ಮತ್ತು ಜಲಮೂಲಗಳು)" },
+                { key: "orientation_scale", label: "6. North Direction, Scale & Annotations (ದಿಕ್ಕು ಮತ್ತು ಪ್ರಮಾಣ)" },
+              ].map((grp) => {
+                const fieldObj = workspace.fields.find((f) => f.field_key === grp.key);
+                const stateVal = formFields[grp.key] || { value: "", confirmed: false };
+                return (
+                  <div
+                    key={grp.key}
+                    className={`p-4 border transition-all ${
+                      stateVal.confirmed ? "border-green-400 bg-green-50/20" : "border-gray-200 bg-white shadow-sm"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-bold text-xs text-bhoomi-dark">{grp.label}</span>
+                      <ConfidenceBadge field={fieldObj} threshold={0.50} />
+                    </div>
+                    <input
+                      type="text"
+                      disabled={isLockedByOther}
+                      value={stateVal.value}
+                      onChange={(e) => handleFieldChange(grp.key, e.target.value)}
+                      className="w-full text-xs p-2 border border-gray-300 mb-3 focus:border-bhoomi-primary focus:outline-none"
+                    />
+                    <ConfirmationToggle
+                      confirmed={stateVal.confirmed}
+                      onToggle={() => toggleConfirm(grp.key)}
+                      disabled={isLockedByOther}
+                      t={t}
+                    />
+                  </div>
+                );
+              })}
+
+              {/* RTC <-> Cadastral Map Integration & Comparison */}
+              <div className="p-4 border border-bhoomi-border bg-bhoomi-bg/30 space-y-3">
+                <div className="flex items-center space-x-2 font-bold text-xs text-bhoomi-dark">
+                  <GitCompare className="w-4 h-4 text-bhoomi-primary" />
+                  <span>{t.rtcComparisonTitle}</span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <select
+                    value={selectedRtcId}
+                    onChange={(e) => setSelectedRtcId(e.target.value)}
+                    className="flex-1 text-xs p-2 border border-gray-300 bg-white"
+                  >
+                    {rtcCandidates.length === 0 ? (
+                      <option value="">No processed RTC documents available</option>
+                    ) : (
+                      rtcCandidates.map((c) => (
+                        <option key={c.document_id} value={c.document_id}>
+                          {c.original_filename} — Sy.{c.survey_number || "?"} ({c.village || "Unknown Village"})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!selectedRtcId || isComparing}
+                    onClick={handleCompareWithRtc}
+                    className="px-3 py-2 text-xs font-semibold bg-bhoomi-primary text-white hover:bg-bhoomi-dark disabled:opacity-50"
+                  >
+                    {isComparing ? "Comparing..." : t.compareWithRtcBtn}
+                  </button>
+                </div>
+
+                {comparisonResult && (
+                  <div className="p-3 bg-white border border-gray-200 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>Match Status: {comparisonResult.match_status}</span>
+                      <span className="font-mono">
+                        Confidence: {(comparisonResult.match_confidence * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-gray-700">
+                      RTC: Sy.{comparisonResult.rtc_summary?.survey_number || "?"} /{" "}
+                      {comparisonResult.rtc_summary?.hissa_number || "—"} • Village:{" "}
+                      {comparisonResult.rtc_summary?.village || "—"} • Extent:{" "}
+                      {comparisonResult.rtc_summary?.total_acres ?? 0}A {comparisonResult.rtc_summary?.total_guntas ?? 0}G
+                    </div>
+                    {(comparisonResult.mismatches || []).map((m: string, idx: number) => (
+                      <div key={idx} className="text-[11px] text-red-700 bg-red-50 border border-red-200 px-2 py-1">
+                        Mismatch: {m}
+                      </div>
+                    ))}
+                    {(comparisonResult.warnings || []).map((w: string, idx: number) => (
+                      <div key={idx} className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1">
+                        Note: {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
 
           {/* Group 1: Survey and Hissa Number */}
           <div
@@ -901,6 +1313,8 @@ export const VerificationWorkspace: React.FC = () => {
               t={t}
             />
           </div>
+            </>
+          )}
 
           {/* Verification Audit History */}
           {workspace.verification_history.length > 0 && (
@@ -965,16 +1379,19 @@ export const VerificationWorkspace: React.FC = () => {
 };
 
 // Helper component for Confidence Badge
-const ConfidenceBadge: React.FC<{ field?: DocumentFieldDetail }> = ({ field }) => {
+const ConfidenceBadge: React.FC<{ field?: DocumentFieldDetail; threshold?: number }> = ({
+  field,
+  threshold = 0.4,
+}) => {
   if (!field) return null;
-  const isLow = field.ocr_confidence < 0.40;
+  const isLow = field.ocr_confidence < threshold || field.requires_human_review;
 
   return (
     <div className="flex items-center space-x-1.5">
       {isLow && (
         <span className="inline-flex items-center text-[10px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded border border-red-200">
           <AlertTriangle className="w-3 h-3 mr-0.5" />
-          &lt;40% Review
+          &lt;{(threshold * 100).toFixed(0)}% Review
         </span>
       )}
       <span

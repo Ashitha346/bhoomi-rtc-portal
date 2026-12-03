@@ -15,8 +15,11 @@ from backend.app.models.document import Document, ProcessingStatus, Verification
 from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
+from backend.app.models.cadastral_map import CadastralMap, CadastralParcel
 from backend.app.models.document_field import DocumentField
 from backend.app.models.verification_history import VerificationHistory
+from backend.app.routers.cadastral import _serialize_cadastral_map
+from backend.app.services.cadastral_extraction_service import CADASTRAL_MANDATORY_FIELD_KEYS
 from backend.app.schemas.verification import (
     VerificationQueueResponse,
     VerificationQueueItem,
@@ -213,6 +216,13 @@ def get_verification_workspace(
                 "season": c.season,
             })
 
+    # Fetch cadastral map (if document_type == CADASTRAL_MAP)
+    cadastral_res = None
+    if doc.document_type == "CADASTRAL_MAP":
+        cmap = db.query(CadastralMap).filter(CadastralMap.document_id == doc.id).first()
+        if cmap:
+            cadastral_res = _serialize_cadastral_map(cmap)
+
     # Fetch history
     history_db = (
         db.query(VerificationHistory)
@@ -251,6 +261,7 @@ def get_verification_workspace(
         fields=fields_res,
         landowners=landowners_res,
         crops=crops_res,
+        cadastral_map=cadastral_res,
         verification_history=history_res,
     )
 
@@ -284,6 +295,57 @@ def get_document_page_image(
             media_type=doc.mime_type,
             filename=f"page_{page_number}_{doc.original_filename}",
         )
+
+def _apply_cadastral_updates(db: Session, doc_id: str, payload: VerificationSaveRequest, mark_verified: bool = False) -> None:
+    """Persist verifier edits to CadastralMap metadata and CadastralParcel rows."""
+    cmap = db.query(CadastralMap).filter(CadastralMap.document_id == doc_id).first()
+    if not cmap:
+        return
+    if payload.cadastral_metadata:
+        for attr in ("district", "taluk", "hobli", "village", "scale_text"):
+            if attr in payload.cadastral_metadata:
+                setattr(cmap, attr, payload.cadastral_metadata[attr] or None)
+        if "north_arrow_detected" in payload.cadastral_metadata:
+            cmap.north_arrow_detected = bool(payload.cadastral_metadata["north_arrow_detected"])
+    if payload.parcels is not None:
+        existing_map = {p.id: p for p in cmap.parcels}
+        for idx, p_in in enumerate(payload.parcels, 1):
+            pid = p_in.get("id")
+            if pid and pid in existing_map:
+                parcel = existing_map[pid]
+                parcel.survey_number = p_in.get("survey_number") or None
+                parcel.hissa_number = p_in.get("hissa_number") or None
+                parcel.area_text = p_in.get("area_text") or None
+                parcel.area_acres = p_in.get("area_acres")
+                parcel.area_guntas = p_in.get("area_guntas")
+                parcel.validation_notes = p_in.get("validation_notes") or parcel.validation_notes
+                if mark_verified:
+                    parcel.is_verified = True
+                    parcel.requires_human_review = False
+            elif not pid and p_in.get("survey_number"):
+                new_p = CadastralParcel(
+                    cadastral_map_id=cmap.id,
+                    parcel_index=len(cmap.parcels) + idx,
+                    survey_number=p_in.get("survey_number"),
+                    hissa_number=p_in.get("hissa_number") or None,
+                    area_text=p_in.get("area_text") or None,
+                    area_acres=p_in.get("area_acres"),
+                    area_guntas=p_in.get("area_guntas"),
+                    geometry_geojson=p_in.get("geometry_geojson"),
+                    is_valid_geometry=bool(p_in.get("geometry_geojson")),
+                    geometry_confidence=1.0 if p_in.get("geometry_geojson") else 0.0,
+                    ocr_confidence=1.0,
+                    validation_notes="Manually added/verified by verifier",
+                    requires_human_review=not mark_verified,
+                    is_verified=mark_verified,
+                )
+                db.add(new_p)
+                cmap.parcel_count = (cmap.parcel_count or 0) + 1
+    elif mark_verified:
+        for parcel in cmap.parcels:
+            parcel.is_verified = True
+            parcel.requires_human_review = False
+
 
 @router.post("/documents/{document_id}/save-draft")
 def save_verification_draft(
@@ -355,6 +417,9 @@ def save_verification_draft(
                     season=cr.season,
                 ))
 
+    if doc.document_type == "CADASTRAL_MAP":
+        _apply_cadastral_updates(db, doc.id, payload, mark_verified=False)
+
     db.commit()
 
     log_audit(
@@ -389,9 +454,14 @@ def submit_verification(
 
     client_ip = request.client.host if request.client else "unknown"
 
-    # Enforce confirmation of all 6 mandatory field groups
+    # Enforce confirmation of all 6 mandatory field groups (RTC or Cadastral Map)
+    required_keys = (
+        CADASTRAL_MANDATORY_FIELD_KEYS
+        if doc.document_type == "CADASTRAL_MAP"
+        else MANDATORY_FIELD_KEYS
+    )
     confirmed_keys = {f.field_key for f in payload.fields if f.is_confirmed}
-    missing_confirmations = MANDATORY_FIELD_KEYS - confirmed_keys
+    missing_confirmations = required_keys - confirmed_keys
     if missing_confirmations:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -454,6 +524,9 @@ def submit_verification(
                     cultivated_guntas=cr.cultivated_guntas,
                     season=cr.season,
                 ))
+
+    if doc.document_type == "CADASTRAL_MAP":
+        _apply_cadastral_updates(db, doc.id, payload, mark_verified=True)
 
     db.commit()
 

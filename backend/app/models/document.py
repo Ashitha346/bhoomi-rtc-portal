@@ -59,6 +59,7 @@ class Document(Base):
     jobs = relationship("ProcessingJob", back_populates="document", cascade="all, delete-orphan")
     ocr_results = relationship("OCRResult", back_populates="document", cascade="all, delete-orphan")
     rtc_record = relationship("RTCRecord", back_populates="document", uselist=False, cascade="all, delete-orphan")
+    cadastral_map = relationship("CadastralMap", back_populates="document", uselist=False, cascade="all, delete-orphan")
     fields = relationship("DocumentField", back_populates="document", cascade="all, delete-orphan")
     verification_history = relationship("VerificationHistory", back_populates="document", cascade="all, delete-orphan")
 

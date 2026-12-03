@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
-from backend.app.routers import auth, protected_test, documents, analytics, verification
+from backend.app.routers import auth, protected_test, documents, analytics, verification, cadastral
 from backend.app.worker import (
     start_background_worker,
     stop_background_worker,
@@ -76,6 +76,7 @@ app.include_router(protected_test.router)
 app.include_router(documents.router)
 app.include_router(analytics.router)
 app.include_router(verification.router)
+app.include_router(cadastral.router)
 
 @app.get("/api/health")
 def health_check():

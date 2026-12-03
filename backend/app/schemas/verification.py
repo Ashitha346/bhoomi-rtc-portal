@@ -23,6 +23,8 @@ class VerificationSaveRequest(BaseModel):
     fields: List[FieldVerificationInput]
     landowners: Optional[List[LandownerInput]] = None
     crops: Optional[List[CropInput]] = None
+    cadastral_metadata: Optional[Dict[str, Any]] = None
+    parcels: Optional[List[Dict[str, Any]]] = None
     remarks: Optional[str] = None
 
 class VerificationReturnRequest(BaseModel):
@@ -75,4 +77,5 @@ class VerificationWorkspaceResponse(BaseModel):
     fields: List[DocumentFieldDetail]
     landowners: List[Dict[str, Any]]
     crops: List[Dict[str, Any]]
+    cadastral_map: Optional[Dict[str, Any]] = None
     verification_history: List[Dict[str, Any]]

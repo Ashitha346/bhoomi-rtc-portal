@@ -332,9 +332,14 @@ export const VerifierDashboard: React.FC = () => {
                   return (
                     <tr key={item.id} className="hover:bg-gray-50/70 transition-colors">
                       <td className="py-2.5 px-4 font-medium text-gray-900">
-                        {item.original_filename}
-                        <div className="text-[10px] text-gray-400 font-mono">
-                          ID: {item.id.slice(0, 8)}...
+                        <div>{item.original_filename}</div>
+                        <div className="flex items-center space-x-2 mt-0.5">
+                          <span className="text-[10px] font-semibold px-1.5 py-0.2 bg-bhoomi-bg border border-bhoomi-border text-bhoomi-dark">
+                            {item.document_type}
+                          </span>
+                          <span className="text-[10px] text-gray-400 font-mono">
+                            ID: {item.id.slice(0, 8)}...
+                          </span>
                         </div>
                       </td>
                       <td className="py-2.5 px-4 text-gray-600">

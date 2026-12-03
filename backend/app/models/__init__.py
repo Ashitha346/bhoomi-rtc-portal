@@ -4,6 +4,7 @@ from backend.app.models.document import Document, ProcessingStatus, Verification
 from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
+from backend.app.models.cadastral_map import CadastralMap, CadastralParcel, RTCCadastralLink
 from backend.app.models.document_field import DocumentField
 from backend.app.models.verification_history import VerificationHistory
 from backend.app.models.audit_log import AuditLog
@@ -23,6 +24,9 @@ __all__ = [
     "RTCRecord",
     "RTCLandowner",
     "RTCCrop",
+    "CadastralMap",
+    "CadastralParcel",
+    "RTCCadastralLink",
     "DocumentField",
     "VerificationHistory",
     "AuditLog",

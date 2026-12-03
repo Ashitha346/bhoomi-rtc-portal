@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from "react";
 import { useAuth, API_BASE } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { StatusBadge } from "../components/StatusBadge";
+import { CadastralMapViewer, type CadastralMapData } from "../components/CadastralMapViewer";
 import {
   UploadCloud,
   FileText,
@@ -12,6 +13,8 @@ import {
   Calendar,
   Layers,
   FileCheck,
+  Map as MapIcon,
+  X,
 } from "lucide-react";
 
 interface AnalyticsData {
@@ -51,6 +54,12 @@ export const UploaderDashboard: React.FC = () => {
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Cadastral Map Modal State
+  const [mapPreviewData, setMapPreviewData] = useState<CadastralMapData | null>(null);
+  const [mapPreviewImageUrl, setMapPreviewImageUrl] = useState<string | null>(null);
+  const [mapSelectedParcelIdx, setMapSelectedParcelIdx] = useState<number | null>(null);
+  const [mapModalOpen, setMapModalOpen] = useState(false);
 
   const fetchAnalytics = async () => {
     if (!token) return;
@@ -183,6 +192,35 @@ export const UploaderDashboard: React.FC = () => {
       document.body.removeChild(a);
     } catch (err) {
       alert("Error downloading document.");
+    }
+  };
+
+  const handleOpenMapPreview = async (docId: string) => {
+    if (!token) return;
+    try {
+      const [mapRes, imgRes] = await Promise.all([
+        fetch(`${API_BASE}/cadastral/documents/${docId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_BASE}/documents/${docId}/file`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      if (!mapRes.ok) {
+        alert("Cadastral map extraction is not ready yet.");
+        return;
+      }
+      const mapJson: CadastralMapData = await mapRes.json();
+      setMapPreviewData(mapJson);
+      setMapSelectedParcelIdx(mapJson.parcels?.[0]?.parcel_index ?? null);
+      if (imgRes.ok) {
+        const blob = await imgRes.blob();
+        if (mapPreviewImageUrl) URL.revokeObjectURL(mapPreviewImageUrl);
+        setMapPreviewImageUrl(URL.createObjectURL(blob));
+      }
+      setMapModalOpen(true);
+    } catch {
+      alert("Failed to load cadastral map preview.");
     }
   };
 
@@ -354,6 +392,8 @@ export const UploaderDashboard: React.FC = () => {
               className="w-full sm:w-80 text-sm px-3 py-2 border border-gray-300 bg-gray-50 text-gray-900 rounded-none focus:outline-none focus:border-bhoomi-primary"
             >
               <option value="RTC">{t.documentTypeOptionRTC}</option>
+              <option value="CADASTRAL_MAP">{t.documentTypeOptionCadastral}</option>
+              <option value="AUTO">{t.documentTypeOptionAuto}</option>
             </select>
           </div>
 
@@ -467,7 +507,10 @@ export const UploaderDashboard: React.FC = () => {
                       {doc.id.substring(0, 8)}...
                     </td>
                     <td className="py-2.5 px-3 font-medium text-bhoomi-dark border-r border-gray-200">
-                      {doc.original_filename}
+                      <div>{doc.original_filename}</div>
+                      <span className="inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.2 bg-bhoomi-bg border border-bhoomi-border text-bhoomi-dark">
+                        {doc.document_type}
+                      </span>
                     </td>
                     <td className="py-2.5 px-3 text-gray-600 border-r border-gray-200">
                       {formatDateTime(doc.uploaded_at)}
@@ -481,7 +524,7 @@ export const UploaderDashboard: React.FC = () => {
                     <td className="py-2.5 px-3 border-r border-gray-200">
                       <StatusBadge status={doc.verification_status} />
                     </td>
-                    <td className="py-2.5 px-3 text-center">
+                    <td className="py-2.5 px-3 text-center space-x-2">
                       <button
                         onClick={() => handleDownloadFile(doc.id, doc.original_filename)}
                         className="inline-flex items-center space-x-1 text-bhoomi-primary hover:text-bhoomi-secondary font-semibold"
@@ -490,6 +533,16 @@ export const UploaderDashboard: React.FC = () => {
                         <Download className="w-3.5 h-3.5" />
                         <span>{t.btnViewFile}</span>
                       </button>
+                      {doc.document_type === "CADASTRAL_MAP" &&
+                        ["EXTRACTION_COMPLETED", "PENDING_VERIFICATION", "UNDER_VERIFICATION", "VERIFIED"].includes(doc.processing_status) && (
+                          <button
+                            onClick={() => handleOpenMapPreview(doc.id)}
+                            className="inline-flex items-center space-x-1 text-bhoomi-secondary hover:text-bhoomi-dark font-semibold border border-bhoomi-border px-2 py-0.5 bg-bhoomi-bg"
+                          >
+                            <MapIcon className="w-3.5 h-3.5" />
+                            <span>{t.btnViewMap}</span>
+                          </button>
+                        )}
                     </td>
                   </tr>
                 ))}
@@ -498,6 +551,70 @@ export const UploaderDashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Interactive Cadastral Map Preview Modal */}
+      {mapModalOpen && mapPreviewData && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-bhoomi-border w-full max-w-6xl h-[85vh] flex flex-col shadow-lg">
+            <div className="px-4 py-3 border-b border-bhoomi-border bg-bhoomi-bg/40 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-bhoomi-dark">
+                  Cadastral Map — {mapPreviewData.village || "Village Unknown"} ({mapPreviewData.parcel_count} Parcels)
+                </h3>
+                <p className="text-[11px] text-gray-600">
+                  OCR: {((mapPreviewData.ocr_confidence || 0) * 100).toFixed(0)}% | Geometry:{" "}
+                  {((mapPreviewData.geometry_confidence || 0) * 100).toFixed(0)}% | Boundaries:{" "}
+                  {mapPreviewData.boundary_extraction_status}
+                </p>
+              </div>
+              <button
+                onClick={() => setMapModalOpen(false)}
+                className="p-1 text-gray-600 hover:text-gray-900 border border-gray-300 bg-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 flex divide-x divide-gray-200">
+              <div className="w-2/3 h-full">
+                <CadastralMapViewer
+                  imageUrl={mapPreviewImageUrl}
+                  cadastralMap={mapPreviewData}
+                  selectedParcelIndex={mapSelectedParcelIdx}
+                  onSelectParcel={setMapSelectedParcelIdx}
+                />
+              </div>
+              <div className="w-1/3 p-4 overflow-y-auto space-y-3 text-xs">
+                <div className="border border-gray-200 p-2.5 bg-gray-50 space-y-1">
+                  <div className="font-bold text-bhoomi-dark">Map Metadata</div>
+                  <div>District: {mapPreviewData.district || "—"} | Taluk: {mapPreviewData.taluk || "—"}</div>
+                  <div>Hobli: {mapPreviewData.hobli || "—"} | Village: {mapPreviewData.village || "—"}</div>
+                  <div>Scale: {mapPreviewData.scale_text || "—"} | North: {mapPreviewData.north_arrow_detected ? "Detected" : "Not detected"}</div>
+                </div>
+                <div className="font-bold text-bhoomi-dark">Extracted Parcels</div>
+                {mapPreviewData.parcels.map((p) => (
+                  <div
+                    key={p.parcel_index}
+                    onClick={() => setMapSelectedParcelIdx(p.parcel_index)}
+                    className={`p-2 border cursor-pointer ${
+                      mapSelectedParcelIdx === p.parcel_index
+                        ? "border-bhoomi-primary bg-bhoomi-bg/50"
+                        : "border-gray-200 hover:bg-gray-50"
+                    }`}
+                  >
+                    <div className="flex justify-between font-bold">
+                      <span>Parcel #{p.parcel_index}: Sy. {p.survey_number || "?"}{p.hissa_number ? `/${p.hissa_number}` : ""}</span>
+                      <span>{p.is_valid_geometry ? "Valid" : "Review"}</span>
+                    </div>
+                    <div className="text-[11px] text-gray-600">
+                      Area: {p.area_text || "—"} | OCR {(p.ocr_confidence * 100).toFixed(0)}% | Geom {(p.geometry_confidence * 100).toFixed(0)}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -17,11 +17,18 @@ from backend.app.models.document import Document, ProcessingStatus, Verification
 from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
+from backend.app.models.cadastral_map import CadastralMap, CadastralParcel
 from backend.app.models.document_field import DocumentField
 from backend.app.models.audit_log import AuditLog
 from backend.app.services.image_preprocessing import load_document_pages, preprocess_image
 from backend.app.services.ocr_service import run_page_ocr, normalize_ocr_language
 from backend.app.services.extraction_service import RTCExtractor
+from backend.app.services.cadastral_extraction_service import (
+    preprocess_cadastral_map,
+    extract_parcel_geometries,
+    CadastralExtractor,
+)
+from backend.app.services.document_classifier import classify_document_type
 from backend.app.services.audit_service import log_audit
 
 logger = logging.getLogger("bhoomi.worker")
@@ -360,22 +367,61 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
             },
         )
 
-        # 2. Render and preprocess document pages
+        # 2. Render document pages and determine document routing ('RTC' vs 'CADASTRAL_MAP')
         raw_pages = load_document_pages(doc.storage_path)
         logger.info("[Stage 2/5] Loaded %s page(s) from %s", len(raw_pages), doc.storage_path)
+
+        effective_type = (doc.document_type or "RTC").strip().upper()
+        if effective_type == "AUTO" and raw_pages:
+            first_prep, _ = preprocess_cadastral_map(raw_pages[0][1], language=ocr_language)
+            first_ocr = run_page_ocr(first_prep, page_number=1, language=ocr_language)
+            detected_type, cls_conf, cls_ev = classify_document_type(
+                filename=doc.original_filename,
+                ocr_text=first_ocr.get("raw_text", ""),
+                image=raw_pages[0][1],
+            )
+            doc.document_type = detected_type
+            effective_type = detected_type
+            db.commit()
+            logger.info(
+                "[Stage 2/5] Auto-classified document %s as %s (conf=%.2f, evidence=%s)",
+                doc.id,
+                detected_type,
+                cls_conf,
+                cls_ev,
+            )
+            log_audit(
+                db=db,
+                action="DOCUMENT_AUTO_CLASSIFIED",
+                employee_id=doc.uploaded_by_id,
+                employee_code_attempted=doc.uploaded_by.employee_id if doc.uploaded_by else None,
+                details={
+                    "document_id": doc.id,
+                    "detected_type": detected_type,
+                    "confidence": cls_conf,
+                    "evidence": cls_ev,
+                },
+            )
+
         page_ocr_results: List[Dict[str, Any]] = []
+        preprocessed_pages: List[tuple] = []
 
         # Clear any prior OCR results if re-running
         db.query(OCRResult).filter(OCRResult.document_id == doc.id).delete()
         db.commit()
 
         for page_num, page_img in raw_pages:
-            # Document-adaptive OpenCV Preprocessing
-            preprocessed_img, metrics = preprocess_image(page_img, language=ocr_language)
+            # Route preprocessing cleanly by document type
+            if effective_type == "CADASTRAL_MAP":
+                preprocessed_img, metrics = preprocess_cadastral_map(page_img, language=ocr_language)
+            else:
+                preprocessed_img, metrics = preprocess_image(page_img, language=ocr_language)
+            preprocessed_pages.append((page_num, preprocessed_img, metrics))
             logger.info(
-                "[Stage 2/5] Preprocessed page %s/%s | doc=%s sharpness=%.2f steps=%s",
+                "[Stage 2/5] Preprocessed page %s/%s (%s) | doc=%s sharpness=%.2f steps=%s",
                 page_num,
                 len(raw_pages),
+                effective_type,
                 doc.id,
                 metrics.get("sharpness_score", 0.0),
                 metrics.get("preprocessing_applied", []),
@@ -409,75 +455,166 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
             db.add(ocr_record)
         db.commit()
 
-        # 3. Structured Field Extraction (6 field groups)
-        extractor = RTCExtractor(page_ocr_results)
-        extraction_res = extractor.extract_all()
-        logger.info("[Stage 4/5] Extracted structured RTC fields for document %s.", doc.id)
-
-        # Clear prior extracted fields and records if re-running
+        # Clear prior extracted fields and structured domain records if re-running
         db.query(DocumentField).filter(DocumentField.document_id == doc.id).delete()
         old_rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
         if old_rtc:
             db.delete(old_rtc)
+        old_cmap = db.query(CadastralMap).filter(CadastralMap.document_id == doc.id).first()
+        if old_cmap:
+            db.delete(old_cmap)
         db.commit()
 
-        # Save document_fields
-        field_names = []
-        for key, field_info in extraction_res.items():
-            field_names.append(key)
-            doc_field = DocumentField(
+        if effective_type == "CADASTRAL_MAP":
+            primary_img = preprocessed_pages[0][1]
+            primary_metrics = preprocessed_pages[0][2]
+            cv_res = extract_parcel_geometries(primary_img)
+            cad_extractor = CadastralExtractor(page_ocr_results, cv_res, primary_img)
+            cad_res = cad_extractor.extract_all()
+            extraction_res = cad_res["fields"]
+            meta = cad_res["map_metadata"]
+            logger.info(
+                "[Stage 4/5] Extracted Cadastral Map %s | parcels=%s status=%s overall_conf=%.4f",
+                doc.id,
+                meta["parcel_count"],
+                meta["boundary_extraction_status"],
+                meta["overall_confidence"],
+            )
+
+            field_names = []
+            for key, field_info in extraction_res.items():
+                field_names.append(key)
+                db.add(
+                    DocumentField(
+                        document_id=doc.id,
+                        field_key=key,
+                        extracted_value=field_info.get("extracted_value"),
+                        normalized_value=field_info.get("normalized_value"),
+                        ocr_confidence=field_info.get("ocr_confidence", 0.0),
+                        validation_confidence=field_info.get("validation_confidence", 0.0),
+                        requires_human_review=field_info.get("requires_human_review", False),
+                        bbox=field_info.get("bbox"),
+                        page_number=field_info.get("page_number", 1),
+                    )
+                )
+
+            cmap = CadastralMap(
                 document_id=doc.id,
-                field_key=key,
-                extracted_value=field_info.get("extracted_value"),
-                normalized_value=field_info.get("normalized_value"),
-                ocr_confidence=field_info.get("ocr_confidence", 0.0),
-                validation_confidence=field_info.get("validation_confidence", 0.0),
-                requires_human_review=field_info.get("requires_human_review", False),
-                bbox=field_info.get("bbox"),
-                page_number=field_info.get("page_number", 1),
+                district=meta.get("district"),
+                taluk=meta.get("taluk"),
+                hobli=meta.get("hobli"),
+                village=meta.get("village"),
+                scale_text=meta.get("scale_text"),
+                north_arrow_detected=bool(meta.get("north_arrow_detected")),
+                north_orientation_deg=meta.get("north_orientation_deg"),
+                coordinate_system="IMAGE_LOCAL",
+                image_width=meta.get("image_width"),
+                image_height=meta.get("image_height"),
+                page_number=1,
+                parcel_count=meta.get("parcel_count", 0),
+                overall_confidence=meta.get("overall_confidence"),
+                ocr_confidence=meta.get("ocr_confidence"),
+                geometry_confidence=meta.get("geometry_confidence"),
+                boundary_extraction_status=meta.get("boundary_extraction_status", "UNRELIABLE"),
+                geojson_feature_collection=meta.get("geojson_feature_collection"),
+                roads=meta.get("roads"),
+                water_bodies=meta.get("water_bodies"),
+                annotations=meta.get("annotations"),
+                warnings=meta.get("warnings"),
+                processing_metrics=primary_metrics,
             )
-            db.add(doc_field)
+            db.add(cmap)
+            db.flush()
 
-        # Save rtc_records
-        surv_data = extraction_res["survey_hissa"]
-        extent_data = extraction_res["land_extent"]
-        loc_data = extraction_res["location"]
-        mut_data = extraction_res["mutation_number"]
+            for p in cad_res["parcels"]:
+                db.add(
+                    CadastralParcel(
+                        cadastral_map_id=cmap.id,
+                        parcel_index=p["parcel_index"],
+                        survey_number=p.get("survey_number"),
+                        hissa_number=p.get("hissa_number"),
+                        label_text=p.get("label_text"),
+                        area_text=p.get("area_text"),
+                        area_acres=p.get("area_acres"),
+                        area_guntas=p.get("area_guntas"),
+                        pixel_area=p.get("pixel_area"),
+                        perimeter_px=p.get("perimeter_px"),
+                        geometry_geojson=p.get("geometry_geojson"),
+                        geometry_wkt=p.get("geometry_wkt"),
+                        centroid=p.get("centroid"),
+                        bbox=p.get("bbox"),
+                        ocr_confidence=p.get("ocr_confidence", 0.0),
+                        geometry_confidence=p.get("geometry_confidence", 0.0),
+                        is_valid_geometry=p.get("is_valid_geometry", False),
+                        validation_notes=p.get("validation_notes"),
+                        requires_human_review=p.get("requires_human_review", True),
+                        is_verified=False,
+                        adjacent_features=p.get("adjacent_features"),
+                    )
+                )
+        else:
+            # 3. Structured RTC Field Extraction (6 field groups)
+            extractor = RTCExtractor(page_ocr_results)
+            extraction_res = extractor.extract_all()
+            logger.info("[Stage 4/5] Extracted structured RTC fields for document %s.", doc.id)
 
-        rtc_record = RTCRecord(
-            document_id=doc.id,
-            survey_number=surv_data.get("survey_number"),
-            hissa_number=surv_data.get("hissa_number"),
-            total_acres=extent_data.get("acres"),
-            total_guntas=extent_data.get("guntas"),
-            village=loc_data.get("village"),
-            hobli=loc_data.get("hobli"),
-            taluk=loc_data.get("taluk"),
-            mutation_number=mut_data.get("mutation_number"),
-        )
-        db.add(rtc_record)
-        db.flush()
+            # Save document_fields
+            field_names = []
+            for key, field_info in extraction_res.items():
+                field_names.append(key)
+                doc_field = DocumentField(
+                    document_id=doc.id,
+                    field_key=key,
+                    extracted_value=field_info.get("extracted_value"),
+                    normalized_value=field_info.get("normalized_value"),
+                    ocr_confidence=field_info.get("ocr_confidence", 0.0),
+                    validation_confidence=field_info.get("validation_confidence", 0.0),
+                    requires_human_review=field_info.get("requires_human_review", False),
+                    bbox=field_info.get("bbox"),
+                    page_number=field_info.get("page_number", 1),
+                )
+                db.add(doc_field)
 
-        # Save rtc_landowners (Child table)
-        owners_list = extraction_res["landowners"].get("owners_list", [])
-        for idx, owner in enumerate(owners_list):
-            db_owner = RTCLandowner(
-                rtc_record_id=rtc_record.id,
-                owner_name=owner["name"],
-                sequence_no=owner.get("sequence_no", idx + 1),
+            # Save rtc_records
+            surv_data = extraction_res["survey_hissa"]
+            extent_data = extraction_res["land_extent"]
+            loc_data = extraction_res["location"]
+            mut_data = extraction_res["mutation_number"]
+
+            rtc_record = RTCRecord(
+                document_id=doc.id,
+                survey_number=surv_data.get("survey_number"),
+                hissa_number=surv_data.get("hissa_number"),
+                total_acres=extent_data.get("acres"),
+                total_guntas=extent_data.get("guntas"),
+                village=loc_data.get("village"),
+                hobli=loc_data.get("hobli"),
+                taluk=loc_data.get("taluk"),
+                mutation_number=mut_data.get("mutation_number"),
             )
-            db.add(db_owner)
+            db.add(rtc_record)
+            db.flush()
 
-        # Save rtc_crops (Child table)
-        crops_list = extraction_res["crops"].get("crops_list", [])
-        for crop in crops_list:
-            db_crop = RTCCrop(
-                rtc_record_id=rtc_record.id,
-                crop_name=crop["crop_name"],
-                cultivated_acres=crop.get("cultivated_acres"),
-                cultivated_guntas=crop.get("cultivated_guntas"),
-            )
-            db.add(db_crop)
+            # Save rtc_landowners (Child table)
+            owners_list = extraction_res["landowners"].get("owners_list", [])
+            for idx, owner in enumerate(owners_list):
+                db_owner = RTCLandowner(
+                    rtc_record_id=rtc_record.id,
+                    owner_name=owner["name"],
+                    sequence_no=owner.get("sequence_no", idx + 1),
+                )
+                db.add(db_owner)
+
+            # Save rtc_crops (Child table)
+            crops_list = extraction_res["crops"].get("crops_list", [])
+            for crop in crops_list:
+                db_crop = RTCCrop(
+                    rtc_record_id=rtc_record.id,
+                    crop_name=crop["crop_name"],
+                    cultivated_acres=crop.get("cultivated_acres"),
+                    cultivated_guntas=crop.get("cultivated_guntas"),
+                )
+                db.add(db_crop)
 
         # 4. Status Transition: EXTRACTION_COMPLETED -> PENDING_VERIFICATION
         doc.processing_status = ProcessingStatus.EXTRACTION_COMPLETED
