@@ -16,10 +16,15 @@ from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
 from backend.app.models.cadastral_map import CadastralMap, CadastralParcel
+from backend.app.models.agreement_of_sale import AgreementOfSaleRecord
 from backend.app.models.document_field import DocumentField
 from backend.app.models.verification_history import VerificationHistory
 from backend.app.routers.cadastral import _serialize_cadastral_map
 from backend.app.services.cadastral_extraction_service import CADASTRAL_MANDATORY_FIELD_KEYS
+from backend.app.services.agreement_extraction_service import (
+    AGREEMENT_MANDATORY_FIELD_KEYS,
+    associate_agreement_with_land_records,
+)
 from backend.app.schemas.verification import (
     VerificationQueueResponse,
     VerificationQueueItem,
@@ -223,6 +228,35 @@ def get_verification_workspace(
         if cmap:
             cadastral_res = _serialize_cadastral_map(cmap)
 
+    agreement_res = None
+    if doc.document_type == "AGREEMENT_OF_SALE":
+        ag = db.query(AgreementOfSaleRecord).filter(AgreementOfSaleRecord.document_id == doc.id).first()
+        if ag:
+            agreement_res = {
+                "id": ag.id,
+                "document_id": ag.document_id,
+                "certificate_number": ag.certificate_number,
+                "certificate_issue_date": ag.certificate_issue_date,
+                "account_reference": ag.account_reference,
+                "unique_document_reference": ag.unique_document_reference,
+                "purchased_by": ag.purchased_by,
+                "description_of_document": ag.description_of_document,
+                "description": ag.description,
+                "consideration_price": ag.consideration_price,
+                "seller_name": ag.seller_name,
+                "buyer_name": ag.buyer_name,
+                "stamp_duty_paid_by": ag.stamp_duty_paid_by,
+                "stamp_duty_amount": ag.stamp_duty_amount,
+                "agreement_type": ag.agreement_type,
+                "agreement_date": ag.agreement_date,
+                "overall_confidence": ag.overall_confidence,
+                "is_verified": ag.is_verified,
+                "matched_rtc_record_id": ag.matched_rtc_record_id,
+                "matched_cadastral_parcel_id": ag.matched_cadastral_parcel_id,
+                "matched_landowner_id": ag.matched_landowner_id,
+                "match_notes": ag.match_notes,
+            }
+
     # Fetch history
     history_db = (
         db.query(VerificationHistory)
@@ -262,6 +296,7 @@ def get_verification_workspace(
         landowners=landowners_res,
         crops=crops_res,
         cadastral_map=cadastral_res,
+        agreement_of_sale=agreement_res,
         verification_history=history_res,
     )
 
@@ -347,6 +382,23 @@ def _apply_cadastral_updates(db: Session, doc_id: str, payload: VerificationSave
             parcel.requires_human_review = False
 
 
+def _apply_agreement_updates(
+    db: Session, doc_id: str, payload: VerificationSaveRequest, mark_verified: bool = False
+) -> None:
+    """Persist verifier edits to AgreementOfSaleRecord and refresh parcel/landowner associations."""
+    ag = db.query(AgreementOfSaleRecord).filter(AgreementOfSaleRecord.document_id == doc_id).first()
+    if not ag:
+        return
+    field_map = {f.field_key: f.corrected_value for f in payload.fields}
+    for attr in AGREEMENT_MANDATORY_FIELD_KEYS:
+        if attr in field_map:
+            val = (field_map[attr] or "").strip() if field_map[attr] is not None else ""
+            setattr(ag, attr, val or None)
+    if mark_verified:
+        ag.is_verified = True
+    associate_agreement_with_land_records(db, ag)
+
+
 @router.post("/documents/{document_id}/save-draft")
 def save_verification_draft(
     document_id: str,
@@ -419,6 +471,8 @@ def save_verification_draft(
 
     if doc.document_type == "CADASTRAL_MAP":
         _apply_cadastral_updates(db, doc.id, payload, mark_verified=False)
+    elif doc.document_type == "AGREEMENT_OF_SALE":
+        _apply_agreement_updates(db, doc.id, payload, mark_verified=False)
 
     db.commit()
 
@@ -454,12 +508,13 @@ def submit_verification(
 
     client_ip = request.client.host if request.client else "unknown"
 
-    # Enforce confirmation of all 6 mandatory field groups (RTC or Cadastral Map)
-    required_keys = (
-        CADASTRAL_MANDATORY_FIELD_KEYS
-        if doc.document_type == "CADASTRAL_MAP"
-        else MANDATORY_FIELD_KEYS
-    )
+    # Enforce confirmation of all mandatory field groups (RTC, Cadastral Map, or Agreement of Sale)
+    if doc.document_type == "CADASTRAL_MAP":
+        required_keys = CADASTRAL_MANDATORY_FIELD_KEYS
+    elif doc.document_type == "AGREEMENT_OF_SALE":
+        required_keys = AGREEMENT_MANDATORY_FIELD_KEYS
+    else:
+        required_keys = MANDATORY_FIELD_KEYS
     confirmed_keys = {f.field_key for f in payload.fields if f.is_confirmed}
     missing_confirmations = required_keys - confirmed_keys
     if missing_confirmations:
@@ -527,6 +582,8 @@ def submit_verification(
 
     if doc.document_type == "CADASTRAL_MAP":
         _apply_cadastral_updates(db, doc.id, payload, mark_verified=True)
+    elif doc.document_type == "AGREEMENT_OF_SALE":
+        _apply_agreement_updates(db, doc.id, payload, mark_verified=True)
 
     db.commit()
 

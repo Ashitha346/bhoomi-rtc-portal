@@ -18,6 +18,7 @@ from backend.app.models.processing_job import ProcessingJob, JobStatus
 from backend.app.models.ocr_result import OCRResult
 from backend.app.models.rtc_record import RTCRecord, RTCLandowner, RTCCrop
 from backend.app.models.cadastral_map import CadastralMap, CadastralParcel
+from backend.app.models.agreement_of_sale import AgreementOfSaleRecord
 from backend.app.models.document_field import DocumentField
 from backend.app.models.audit_log import AuditLog
 from backend.app.services.image_preprocessing import load_document_pages, preprocess_image
@@ -27,6 +28,10 @@ from backend.app.services.cadastral_extraction_service import (
     preprocess_cadastral_map,
     extract_parcel_geometries,
     CadastralExtractor,
+)
+from backend.app.services.agreement_extraction_service import (
+    AgreementOfSaleExtractor,
+    associate_agreement_with_land_records,
 )
 from backend.app.services.document_classifier import classify_document_type
 from backend.app.services.audit_service import log_audit
@@ -463,6 +468,9 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         old_cmap = db.query(CadastralMap).filter(CadastralMap.document_id == doc.id).first()
         if old_cmap:
             db.delete(old_cmap)
+        old_ag = db.query(AgreementOfSaleRecord).filter(AgreementOfSaleRecord.document_id == doc.id).first()
+        if old_ag:
+            db.delete(old_ag)
         db.commit()
 
         if effective_type == "CADASTRAL_MAP":
@@ -552,6 +560,56 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
                         adjacent_features=p.get("adjacent_features"),
                     )
                 )
+        elif effective_type == "AGREEMENT_OF_SALE":
+            ag_extractor = AgreementOfSaleExtractor(page_ocr_results)
+            ag_res = ag_extractor.extract_all()
+            extraction_res = ag_res["fields"]
+            rec_vals = ag_res["record_values"]
+            logger.info(
+                "[Stage 4/5] Extracted Agreement of Sale %s | overall_conf=%.4f",
+                doc.id,
+                ag_res["overall_confidence"],
+            )
+
+            field_names = []
+            for key, field_info in extraction_res.items():
+                field_names.append(key)
+                db.add(
+                    DocumentField(
+                        document_id=doc.id,
+                        field_key=key,
+                        extracted_value=field_info.get("extracted_value"),
+                        normalized_value=field_info.get("normalized_value"),
+                        ocr_confidence=field_info.get("ocr_confidence", 0.0),
+                        validation_confidence=field_info.get("validation_confidence", 0.0),
+                        requires_human_review=field_info.get("requires_human_review", False),
+                        bbox=field_info.get("bbox"),
+                        page_number=field_info.get("page_number", 1),
+                    )
+                )
+
+            ag_record = AgreementOfSaleRecord(
+                document_id=doc.id,
+                certificate_number=rec_vals.get("certificate_number"),
+                certificate_issue_date=rec_vals.get("certificate_issue_date"),
+                account_reference=rec_vals.get("account_reference"),
+                unique_document_reference=rec_vals.get("unique_document_reference"),
+                purchased_by=rec_vals.get("purchased_by"),
+                description_of_document=rec_vals.get("description_of_document"),
+                description=rec_vals.get("description"),
+                consideration_price=rec_vals.get("consideration_price"),
+                seller_name=rec_vals.get("seller_name"),
+                buyer_name=rec_vals.get("buyer_name"),
+                stamp_duty_paid_by=rec_vals.get("stamp_duty_paid_by"),
+                stamp_duty_amount=rec_vals.get("stamp_duty_amount"),
+                agreement_type=rec_vals.get("agreement_type"),
+                agreement_date=rec_vals.get("agreement_date"),
+                overall_confidence=ag_res.get("overall_confidence"),
+                is_verified=False,
+            )
+            db.add(ag_record)
+            db.flush()
+            associate_agreement_with_land_records(db, ag_record)
         else:
             # 3. Structured RTC Field Extraction (6 field groups)
             extractor = RTCExtractor(page_ocr_results)

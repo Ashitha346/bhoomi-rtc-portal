@@ -35,7 +35,7 @@ async def upload_document(
     """
     client_ip = request.client.host if request.client else "unknown"
 
-    # Enforce supported document types: RTC, CADASTRAL_MAP, or AUTO
+    # Enforce supported document types: RTC, CADASTRAL_MAP, AGREEMENT_OF_SALE, or AUTO
     try:
         doc_type_clean = normalize_document_type(document_type)
     except ValueError:
@@ -43,8 +43,8 @@ async def upload_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "error_code": "INVALID_DOCUMENT_TYPE",
-                "message_en": "Only 'RTC' and 'CADASTRAL_MAP' (or 'AUTO') documents are supported in this release.",
-                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC' ಮತ್ತು 'CADASTRAL_MAP' (ಅಥವಾ 'AUTO') ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
+                "message_en": "Only 'RTC', 'CADASTRAL_MAP', and 'AGREEMENT_OF_SALE' (or 'AUTO') documents are supported in this release.",
+                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC', 'CADASTRAL_MAP', ಮತ್ತು 'AGREEMENT_OF_SALE' (ಅಥವಾ 'AUTO') ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
             },
         )
 

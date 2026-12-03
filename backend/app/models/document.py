@@ -60,6 +60,7 @@ class Document(Base):
     ocr_results = relationship("OCRResult", back_populates="document", cascade="all, delete-orphan")
     rtc_record = relationship("RTCRecord", back_populates="document", uselist=False, cascade="all, delete-orphan")
     cadastral_map = relationship("CadastralMap", back_populates="document", uselist=False, cascade="all, delete-orphan")
+    agreement_of_sale = relationship("AgreementOfSaleRecord", back_populates="document", uselist=False, cascade="all, delete-orphan")
     fields = relationship("DocumentField", back_populates="document", cascade="all, delete-orphan")
     verification_history = relationship("VerificationHistory", back_populates="document", cascade="all, delete-orphan")
 

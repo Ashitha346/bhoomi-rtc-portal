@@ -69,6 +69,30 @@ interface WorkspaceData {
   landowners: Landowner[];
   crops: Crop[];
   cadastral_map?: CadastralMapData | null;
+  agreement_of_sale?: {
+    id: string;
+    document_id: string;
+    certificate_number: string | null;
+    certificate_issue_date: string | null;
+    account_reference: string | null;
+    unique_document_reference: string | null;
+    purchased_by: string | null;
+    description_of_document: string | null;
+    description: string | null;
+    consideration_price: string | null;
+    seller_name: string | null;
+    buyer_name: string | null;
+    stamp_duty_paid_by: string | null;
+    stamp_duty_amount: string | null;
+    agreement_type: string | null;
+    agreement_date: string | null;
+    overall_confidence: number | null;
+    is_verified: boolean;
+    matched_rtc_record_id: string | null;
+    matched_cadastral_parcel_id: string | null;
+    matched_landowner_id: string | null;
+    match_notes: string | null;
+  } | null;
   verification_history: Array<{
     id: string;
     verifier_name: string;
@@ -147,8 +171,9 @@ export const VerificationWorkspace: React.FC = () => {
       const data: WorkspaceData = await res.json();
       setWorkspace(data);
 
-      // Initialize form values from fields (RTC or Cadastral Map)
+      // Initialize form values from fields (RTC, Cadastral Map, or Agreement of Sale)
       const isCadastral = data.document_type === "CADASTRAL_MAP";
+      const isAgreement = data.document_type === "AGREEMENT_OF_SALE";
       const newFormFields: Record<string, { value: string; confirmed: boolean }> = isCadastral
         ? {
             cadastral_location: { value: "", confirmed: false },
@@ -157,6 +182,23 @@ export const VerificationWorkspace: React.FC = () => {
             map_extent_area: { value: "", confirmed: false },
             geo_features: { value: "", confirmed: false },
             orientation_scale: { value: "", confirmed: false },
+          }
+        : isAgreement
+        ? {
+            certificate_number: { value: "", confirmed: false },
+            certificate_issue_date: { value: "", confirmed: false },
+            account_reference: { value: "", confirmed: false },
+            unique_document_reference: { value: "", confirmed: false },
+            purchased_by: { value: "", confirmed: false },
+            description_of_document: { value: "", confirmed: false },
+            description: { value: "", confirmed: false },
+            consideration_price: { value: "", confirmed: false },
+            seller_name: { value: "", confirmed: false },
+            buyer_name: { value: "", confirmed: false },
+            stamp_duty_paid_by: { value: "", confirmed: false },
+            stamp_duty_amount: { value: "", confirmed: false },
+            agreement_type: { value: "", confirmed: false },
+            agreement_date: { value: "", confirmed: false },
           }
         : {
             survey_hissa: { value: "", confirmed: false },
@@ -521,8 +563,10 @@ export const VerificationWorkspace: React.FC = () => {
   };
 
   // Review progress computation
+  const fieldKeys = Object.keys(formFields);
+  const totalRequiredGroups = fieldKeys.length > 0 ? fieldKeys.length : 6;
   const confirmedCount = Object.values(formFields).filter((f) => f.confirmed).length;
-  const allConfirmed = confirmedCount === 6;
+  const allConfirmed = confirmedCount === totalRequiredGroups;
 
   // Selected field bbox
   const selectedField = workspace?.fields.find((f) => f.field_key === focusedFieldKey);
@@ -588,7 +632,7 @@ export const VerificationWorkspace: React.FC = () => {
               className={`w-2 h-2 rounded-full ${allConfirmed ? "bg-green-600" : "bg-amber-500 animate-pulse"}`}
             />
             <span>
-              {t.allReviewedProgress}: {confirmedCount} / 6
+              {t.allReviewedProgress}: {confirmedCount} / {totalRequiredGroups}
             </span>
           </div>
 
@@ -745,10 +789,18 @@ export const VerificationWorkspace: React.FC = () => {
           <div className="flex items-center justify-between pb-3 border-b border-gray-200">
             <div>
               <h3 className="text-base font-bold text-bhoomi-dark">
-                {workspace.document_type === "CADASTRAL_MAP" ? t.cadastralWorkspaceTitle : t.workspaceTitle}
+                {workspace.document_type === "CADASTRAL_MAP"
+                  ? t.cadastralWorkspaceTitle
+                  : workspace.document_type === "AGREEMENT_OF_SALE"
+                  ? t.agreementWorkspaceTitle
+                  : t.workspaceTitle}
               </h3>
               <p className="text-xs text-gray-500">
-                {workspace.document_type === "CADASTRAL_MAP" ? t.cadastralWorkspaceHelp : t.workspaceHelp}
+                {workspace.document_type === "CADASTRAL_MAP"
+                  ? t.cadastralWorkspaceHelp
+                  : workspace.document_type === "AGREEMENT_OF_SALE"
+                  ? t.agreementWorkspaceHelp
+                  : t.workspaceHelp}
               </p>
             </div>
             {isLockedByOther && (
@@ -1021,6 +1073,102 @@ export const VerificationWorkspace: React.FC = () => {
                   </div>
                 )}
               </div>
+            </div>
+          ) : workspace.document_type === "AGREEMENT_OF_SALE" ? (
+            <div className="space-y-5">
+              {/* Confidence & Land Record Association Summary */}
+              {workspace.agreement_of_sale && (
+                <div className="p-3 bg-bhoomi-bg/50 border border-bhoomi-border text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-bhoomi-dark">
+                    <span>Agreement of Sale Extraction (14 Fields)</span>
+                    <span className="font-mono">
+                      Overall Confidence: {((workspace.agreement_of_sale.overall_confidence || 0) * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  {workspace.agreement_of_sale.match_notes && (
+                    <div
+                      className={`text-[11px] px-2 py-1 border ${
+                        workspace.agreement_of_sale.matched_rtc_record_id ||
+                        workspace.agreement_of_sale.matched_cadastral_parcel_id
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-white border-bhoomi-border text-gray-600"
+                      }`}
+                    >
+                      Database Link: {workspace.agreement_of_sale.match_notes}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {[
+                {
+                  category: "e-Stamp Details",
+                  items: [
+                    { key: "certificate_number", label: "Certificate Number", placeholder: "e.g. IN-KA300478108434791" },
+                    { key: "certificate_issue_date", label: "Certificate Issued Date", placeholder: "e.g. 10-Nov-2010 10:50 AM" },
+                    { key: "account_reference", label: "Account Reference", placeholder: "e.g. NONACC (FI)/..." },
+                    { key: "unique_document_reference", label: "Unique Document Reference", placeholder: "e.g. SUBIN-KA..." },
+                    { key: "purchased_by", label: "Purchased By", placeholder: "Purchaser of e-Stamp" },
+                    { key: "description_of_document", label: "Description of Document", placeholder: "e.g. Article 12 Bond" },
+                    { key: "description", label: "Description", placeholder: "e.g. AGREEMENT" },
+                    { key: "consideration_price", label: "Consideration Price (Rs.)", placeholder: "e.g. Rs. 0 (Zero)" },
+                    { key: "seller_name", label: "Seller", placeholder: "Mapped from First Party" },
+                    { key: "buyer_name", label: "Buyer", placeholder: "Mapped from Second Party" },
+                    { key: "stamp_duty_paid_by", label: "Stamp Duty Paid By", placeholder: "Name of stamp duty payer" },
+                    { key: "stamp_duty_amount", label: "Stamp Duty Amount (Rs.)", placeholder: "e.g. Rs. 200 (Two Hundred only)" },
+                  ],
+                },
+                {
+                  category: "Agreement Details",
+                  items: [
+                    { key: "agreement_type", label: "Agreement Type", placeholder: "e.g. Agreement of Sale" },
+                    { key: "agreement_date", label: "Agreement Date", placeholder: "e.g. 16 November 2010" },
+                  ],
+                },
+              ].map((section) => (
+                <div key={section.category} className="space-y-2.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-bhoomi-secondary border-b border-bhoomi-border pb-1">
+                    {section.category}
+                  </h4>
+                  {section.items.map((item) => {
+                    const fMeta = workspace.fields.find((f) => f.field_key === item.key);
+                    const state = formFields[item.key] || { value: "", confirmed: false };
+                    return (
+                      <div
+                        key={item.key}
+                        onFocus={() => setFocusedFieldKey(item.key)}
+                        className={`p-3.5 border rounded transition-all ${
+                          state.confirmed
+                            ? "border-green-400 bg-green-50/20"
+                            : "border-gray-200 bg-white shadow-sm"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="font-bold text-xs text-bhoomi-dark">{item.label}</span>
+                          <ConfidenceBadge field={fMeta} threshold={0.5} />
+                        </div>
+                        <div className="text-[11px] text-gray-500 mb-2 font-mono">
+                          {t.originalOcrVal}: {fMeta?.extracted_value || "—"}
+                        </div>
+                        <input
+                          type="text"
+                          disabled={isLockedByOther}
+                          placeholder={item.placeholder}
+                          value={state.value}
+                          onChange={(e) => handleFieldChange(item.key, e.target.value)}
+                          className="w-full text-xs p-2 border border-gray-300 rounded mb-2 focus:border-bhoomi-primary focus:outline-none"
+                        />
+                        <ConfirmationToggle
+                          confirmed={state.confirmed}
+                          onToggle={() => toggleConfirm(item.key)}
+                          disabled={isLockedByOther}
+                          t={t}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           ) : (
             <>

@@ -393,6 +393,7 @@ export const UploaderDashboard: React.FC = () => {
             >
               <option value="RTC">{t.documentTypeOptionRTC}</option>
               <option value="CADASTRAL_MAP">{t.documentTypeOptionCadastral}</option>
+              <option value="AGREEMENT_OF_SALE">{t.documentTypeOptionAgreement}</option>
               <option value="AUTO">{t.documentTypeOptionAuto}</option>
             </select>
           </div>

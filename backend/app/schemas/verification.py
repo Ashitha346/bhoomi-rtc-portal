@@ -78,4 +78,5 @@ class VerificationWorkspaceResponse(BaseModel):
     landowners: List[Dict[str, Any]]
     crops: List[Dict[str, Any]]
     cadastral_map: Optional[Dict[str, Any]] = None
+    agreement_of_sale: Optional[Dict[str, Any]] = None
     verification_history: List[Dict[str, Any]]

@@ -3,11 +3,11 @@ from typing import Dict, Any, Tuple
 import cv2
 import numpy as np
 
-SUPPORTED_DOCUMENT_TYPES = {"RTC", "CADASTRAL_MAP", "AUTO"}
+SUPPORTED_DOCUMENT_TYPES = {"RTC", "CADASTRAL_MAP", "AGREEMENT_OF_SALE", "AUTO"}
 
 
 def normalize_document_type(doc_type: str | None) -> str:
-    """Normalize upload document_type flag into 'RTC', 'CADASTRAL_MAP', or 'AUTO'."""
+    """Normalize upload document_type flag into 'RTC', 'CADASTRAL_MAP', 'AGREEMENT_OF_SALE', or 'AUTO'."""
     if not doc_type:
         return "RTC"
     val = doc_type.strip().upper().replace("-", "_").replace(" ", "_")
@@ -15,6 +15,15 @@ def normalize_document_type(doc_type: str | None) -> str:
         return "RTC"
     if val in {"CADASTRAL_MAP", "CADASTRAL", "MAP", "VILLAGE_MAP", "FMB", "TIPPAN", "SURVEY_MAP"}:
         return "CADASTRAL_MAP"
+    if val in {
+        "AGREEMENT_OF_SALE",
+        "AGREEMENT_FOR_SALE",
+        "SALE_AGREEMENT",
+        "AGREEMENT",
+        "E_STAMP",
+        "ESTAMP",
+    }:
+        return "AGREEMENT_OF_SALE"
     if val in {"AUTO", "AUTO_DETECT", "DETECT"}:
         return "AUTO"
     raise ValueError(f"Unsupported document type: {doc_type}")
@@ -68,6 +77,37 @@ _MAP_KEYWORDS = (
     "ಕೆರೆ",
     "ಹಳ್ಳ",
     "ಕಾಲುವೆ",
+)
+
+_AGREEMENT_KEYWORDS = (
+    "india non judicial",
+    "e-stamp",
+    "estamp",
+    "certificate no",
+    "certificate issued date",
+    "in-ka",
+    "agreement of sale",
+    "agreement for sale",
+    "sale agreement",
+    "stamp duty paid by",
+    "stamp duty amount",
+    "consideration price",
+    "total sale consideration",
+    "first party",
+    "second party",
+    "hereinafter called the vendor",
+    "hereinafter called the seller",
+    "hereinafter called the purchaser",
+    "hereinafter called the buyer",
+    "schedule of property",
+    "ಕ್ರಯದ ಕರಾರು",
+    "ಮಾರಾಟದ ಒಪ್ಪಂದ",
+    "ಮಾರಾಟ ಒಪ್ಪಂದ",
+    "ಇ-ಸ್ಟಾಂಪ್",
+    "ಪ್ರಮಾಣಪತ್ರ ಸಂಖ್ಯೆ",
+    "ಮುದ್ರಾಂಕ ಶುಲ್ಕ",
+    "ಮಾರಾಟಗಾರ",
+    "ಖರೀದಿದಾರ",
 )
 
 
@@ -135,14 +175,17 @@ def classify_document_type(
     ocr_text: str = "",
     image: np.ndarray | None = None,
 ) -> Tuple[str, float, Dict[str, Any]]:
-    """Classify an uploaded land-record document as 'RTC' or 'CADASTRAL_MAP' using OCR + CV signals."""
+    """Classify an uploaded land-record document as 'RTC', 'CADASTRAL_MAP', or 'AGREEMENT_OF_SALE'."""
     txt_low = (ocr_text or "").lower()
     fname_low = (filename or "").lower()
 
     rtc_hits = sum(1 for kw in _RTC_KEYWORDS if kw in txt_low)
     map_hits = sum(1 for kw in _MAP_KEYWORDS if kw in txt_low)
+    agreement_hits = sum(1 for kw in _AGREEMENT_KEYWORDS if kw in txt_low)
 
-    if any(k in fname_low for k in ("cadastral", "fmb", "village_map", "tippan", "survey_map")):
+    if any(k in fname_low for k in ("agreement", "sale_deed", "sale_agreement", "estamp", "kararu")):
+        agreement_hits += 2
+    elif any(k in fname_low for k in ("cadastral", "fmb", "village_map", "tippan", "survey_map")):
         map_hits += 1
     elif any(k in fname_low for k in ("rtc", "pahani", "form16")):
         rtc_hits += 1
@@ -154,28 +197,39 @@ def classify_document_type(
 
     map_score = map_hits * 2.0
     rtc_score = rtc_hits * 2.0
+    agreement_score = agreement_hits * 2.2
+    if re.search(r"IN-KA[0-9A-Z\-]{6,}", ocr_text or "", flags=re.IGNORECASE):
+        agreement_score += 3.5
 
     if diag_ratio >= 0.22:
         map_score += 2.2
     if non_rect >= 2:
         map_score += 2.0
-    if axis_ratio >= 0.28 and non_rect <= 1:
+    if axis_ratio >= 0.28 and non_rect <= 1 and agreement_score < 3.0:
         rtc_score += 2.0
     if len(re.findall(r"\d+\.\d{2}\.\d{2}", ocr_text or "")) >= 3:
         rtc_score += 1.5
 
-    if map_score > rtc_score:
-        conf = min(0.98, 0.55 + 0.1 * (map_score - rtc_score))
+    scores = {"AGREEMENT_OF_SALE": agreement_score, "CADASTRAL_MAP": map_score, "RTC": rtc_score}
+    if agreement_score > map_score and agreement_score > rtc_score:
+        runner_up = max(map_score, rtc_score)
+        conf = min(0.98, 0.58 + 0.08 * (agreement_score - runner_up))
+        doc_type = "AGREEMENT_OF_SALE"
+    elif map_score > rtc_score:
+        conf = min(0.98, 0.55 + 0.1 * (map_score - max(rtc_score, agreement_score)))
         doc_type = "CADASTRAL_MAP"
     else:
-        conf = min(0.98, 0.55 + 0.1 * max(0.5, rtc_score - map_score))
+        conf = min(0.98, 0.55 + 0.1 * max(0.5, rtc_score - max(map_score, agreement_score)))
         doc_type = "RTC"
 
     evidence = {
         "rtc_keyword_hits": rtc_hits,
         "map_keyword_hits": map_hits,
+        "agreement_keyword_hits": agreement_hits,
         "visual": visual,
         "rtc_score": round(rtc_score, 2),
         "map_score": round(map_score, 2),
+        "agreement_score": round(agreement_score, 2),
+        "scores": {k: round(v, 2) for k, v in scores.items()},
     }
     return doc_type, round(conf, 4), evidence
