@@ -171,17 +171,17 @@ def correct_orientation(image: np.ndarray) -> Tuple[np.ndarray, int]:
         if score < 0.65 or angle == 0:
             return image, 0
         if angle == 90:
-            return cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE), 90
+            return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE), 90
         if angle == 180:
             return cv2.rotate(image, cv2.ROTATE_180), 180
         if angle == 270:
-            return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE), 270
+            return cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE), 270
     except Exception:
         pass
     return image, 0
 
 
-def deskew_image(image: np.ndarray) -> Tuple[np.ndarray, float]:
+def deskew_image(image: np.ndarray, strict: bool = False) -> Tuple[np.ndarray, float]:
     """Estimate fine text-line skew angle using morphological text-band components and rotate to straighten."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
@@ -211,9 +211,11 @@ def deskew_image(image: np.ndarray) -> Tuple[np.ndarray, float]:
     contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     angles: List[float] = []
+    min_aspect = 3.2 if strict else 2.2
+    min_width = 45 if strict else 35
     for cnt in contours:
         rx, ry, rw, rh = cv2.boundingRect(cnt)
-        if rw < 35 or rh < 6 or rw < 2.2 * rh:
+        if rw < min_width or rh < 6 or rw < min_aspect * rh:
             continue
         rect = cv2.minAreaRect(cnt)
         ang = rect[-1]
@@ -226,11 +228,17 @@ def deskew_image(image: np.ndarray) -> Tuple[np.ndarray, float]:
         if abs(ang) <= 20.0:
             angles.append(ang)
 
-    if len(angles) < 3:
+    min_lines = 5 if strict else 3
+    if len(angles) < min_lines:
         return image, 0.0
 
+    # Avoid rotating straight bordered Kannada tables due to noisy short-cell variance
+    if strict and float(np.std(angles)) > 2.5:
+        return image, 0.0
+
+    min_angle = 0.75 if strict else 0.35
     median_angle = float(np.median(angles))
-    if 0.35 < abs(median_angle) < 20.0:
+    if min_angle < abs(median_angle) < 20.0:
         center = (w // 2, h // 2)
         matrix = cv2.getRotationMatrix2D(center, median_angle, 1.0)
         rotated = cv2.warpAffine(
@@ -305,6 +313,44 @@ def _enhance_faded_document(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(cl, cv2.COLOR_GRAY2BGR)
 
 
+def _enhance_faded_kannada(image: np.ndarray) -> np.ndarray:
+    """Enhance faded Kannada text softly via percentile stretch, mild LAB CLAHE, and gentle sharpening.
+    Avoids binary/adaptive thresholding that breaks thin Kannada vowel signs and ottaksharas.
+    """
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    p2, p98 = np.percentile(l, [2, 98])
+    if p98 - p2 > 8:
+        l_stretch = np.clip((l.astype(np.float32) - p2) * (255.0 / (p98 - p2)), 0, 255).astype(np.uint8)
+    else:
+        l_stretch = l
+    l_clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_stretch)
+    enhanced = cv2.cvtColor(cv2.merge((l_clahe, a, b)), cv2.COLOR_LAB2BGR)
+    return _sharpen_text(enhanced, amount=0.35)
+
+
+def suppress_table_borders(image: np.ndarray) -> np.ndarray:
+    """Remove long continuous table horizontal and vertical lines without eroding adjacent character strokes."""
+    if image is None or image.size == 0:
+        return image
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    _, bw = cv2.threshold(255 - gray, 45, 255, cv2.THRESH_BINARY)
+    h, w = bw.shape
+    h_len = max(40, w // 18)
+    v_len = max(40, h // 18)
+    h_lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1)))
+    v_lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len)))
+    h_mask = cv2.dilate(h_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 3)), iterations=1)
+    v_mask = cv2.dilate(v_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1)), iterations=1)
+    # Protect strokes crossing over table lines
+    h_above, h_below = np.roll(bw, -4, axis=0), np.roll(bw, 4, axis=0)
+    v_left, v_right = np.roll(bw, -4, axis=1), np.roll(bw, 4, axis=1)
+    erase = ((h_mask & (~(h_above & h_below))) | (v_mask & (~(v_left & v_right)))) > 0
+    out = image.copy()
+    out[erase] = (255, 255, 255)
+    return out
+
+
 def _sharpen_text(image: np.ndarray, amount: float = 0.45) -> np.ndarray:
     """Apply subtle unsharp masking to sharpen blurry or upscaled text strokes."""
     gaussian = cv2.GaussianBlur(image, (0, 0), 1.0)
@@ -339,7 +385,11 @@ def check_readability(image: np.ndarray) -> Dict[str, Any]:
 
     # Estimate high-frequency grain/salt-and-pepper noise via median residual
     med = cv2.medianBlur(preview, 3)
-    noise_estimate = float(np.mean(np.abs(preview.astype(np.float32) - med.astype(np.float32))))
+    residual = np.abs(preview.astype(np.float32) - med.astype(np.float32))
+    noise_estimate = float(np.mean(residual))
+    # Background-only noise estimate prevents crisp Kannada thin strokes from triggering bilateral blurring
+    bg_mask = preview >= max(140.0, p50 - 30.0)
+    bg_noise_estimate = float(np.mean(residual[bg_mask])) if np.any(bg_mask) else noise_estimate
 
     # Detect watermarks / mid-tone clutter / colored stamp ink
     midtone_ratio = float(np.mean((preview >= 85) & (preview <= 210)))
@@ -379,6 +429,7 @@ def check_readability(image: np.ndarray) -> Dict[str, Any]:
         "contrast_score": round(std_brightness, 2),
         "dynamic_range": round(dynamic_range, 2),
         "noise_estimate": round(noise_estimate, 2),
+        "bg_noise_estimate": round(bg_noise_estimate, 2),
         "illumination_std": round(illumination_std, 2),
         "is_readable": is_readable,
         "is_digital_clean": is_digital_clean,
@@ -392,17 +443,16 @@ def check_readability(image: np.ndarray) -> Dict[str, Any]:
 
 
 def preprocess_image(image: np.ndarray, language: str = "ka+en") -> Tuple[np.ndarray, Dict[str, Any]]:
-    """Document-adaptive OpenCV preprocessing pipeline:
-    1. Profile document condition (clean digital vs faded vs blurry/low-res vs stamp paper/uneven lighting vs noisy)
-    2. Perspective correction (only if clear photographed page corners are detected)
-    3. Coarse 90/180/270-degree orientation correction (only when confident)
-    4. Resolution scaling (upscale low-res images for small/Kannada text; avoid crushing high-res scans)
-    5. Selective enhancement tailored to detected document defects
-    6. Fine text-line skew correction
+    """Document-adaptive OpenCV preprocessing pipeline with Kannada stroke-preserving branch:
+    - For language == 'en': preserves the proven English preprocessing pipeline untouched.
+    - For language in ('ka', 'ka+en'): protects thin Kannada vowel marks/ottaksharas by using
+      background-only noise checks, preserving high-DPI scans up to 3600px, upscaling small scans,
+      using soft non-threshold faded enhancement, and requiring strict deskew consensus.
     """
     metrics = check_readability(image)
     applied: List[str] = []
     processed = image.copy()
+    is_kannada_mode = (language or "ka+en").strip().lower() != "en"
 
     # 1. Perspective correction for photographed/angled sheets
     if not metrics["is_digital_clean"]:
@@ -416,56 +466,112 @@ def preprocess_image(image: np.ndarray, language: str = "ka+en") -> Tuple[np.nda
     if ori_angle != 0:
         applied.append(f"orientation_{ori_angle}")
 
-    # 3. Intelligent resolution scaling: preserve small Kannada/English glyphs without excessive size
+    # 3. Intelligent resolution scaling
     h, w = processed.shape[:2]
     max_dim = max(h, w)
-    if max_dim < 1400:
-        target_max = min(2000, max(1500, int(round(max_dim * 1.6))))
-        scale = target_max / max_dim
-        processed = cv2.resize(
-            processed,
-            (int(round(w * scale)), int(round(h * scale))),
-            interpolation=cv2.INTER_CUBIC,
-        )
-        applied.append("upscale_cubic")
-    elif max_dim > 2800:
-        scale = 2600.0 / max_dim
-        processed = cv2.resize(
-            processed,
-            (int(round(w * scale)), int(round(h * scale))),
-            interpolation=cv2.INTER_AREA,
-        )
-        applied.append("downscale_area")
-
-    # 4. Selective document-condition enhancement (avoid blind filtering on clean documents)
-    if metrics["is_digital_clean"]:
-        applied.append("clean_digital_bypass")
-    else:
-        if metrics["is_noisy"]:
-            processed = cv2.bilateralFilter(processed, d=5, sigmaColor=35, sigmaSpace=35)
-            applied.append("bilateral_denoise")
-
-        if metrics["has_watermark_or_stamp"] or metrics["has_uneven_illumination"]:
-            processed = _normalize_illumination_and_watermark(
-                processed, suppress_watermark=metrics["has_watermark_or_stamp"]
+    if is_kannada_mode:
+        if max_dim < 1250:
+            target_max = min(2200, max(1600, int(round(max_dim * 1.65))))
+            scale = target_max / max_dim
+            processed = cv2.resize(
+                processed,
+                (int(round(w * scale)), int(round(h * scale))),
+                interpolation=cv2.INTER_CUBIC,
             )
-            applied.append("illumination_watermark_norm")
-        elif metrics["is_faded"]:
-            processed = _enhance_faded_document(processed)
-            applied.append("faded_clahe_adaptive")
-        elif metrics["contrast_score"] < 55.0:
-            processed = enhance_contrast(processed, clip_limit=2.0)
-            applied.append("clahe_contrast")
+            applied.append("upscale_cubic")
+        elif max_dim > 3600:
+            scale = 3400.0 / max_dim
+            processed = cv2.resize(
+                processed,
+                (int(round(w * scale)), int(round(h * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            applied.append("downscale_area")
+    else:
+        if max_dim < 1400:
+            target_max = min(2000, max(1500, int(round(max_dim * 1.6))))
+            scale = target_max / max_dim
+            processed = cv2.resize(
+                processed,
+                (int(round(w * scale)), int(round(h * scale))),
+                interpolation=cv2.INTER_CUBIC,
+            )
+            applied.append("upscale_cubic")
+        elif max_dim > 2800:
+            scale = 2600.0 / max_dim
+            processed = cv2.resize(
+                processed,
+                (int(round(w * scale)), int(round(h * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            applied.append("downscale_area")
 
-        if metrics["is_blurry"] or metrics["is_low_res"]:
-            processed = _sharpen_text(processed, amount=0.4)
-            applied.append("unsharp_mask")
+    # 4. Selective document-condition enhancement (stroke-preserving for Kannada)
+    if is_kannada_mode:
+        clean_for_kannada = metrics["is_digital_clean"] or (
+            metrics["is_readable"]
+            and not metrics["is_faded"]
+            and not metrics["has_watermark_or_stamp"]
+            and not metrics["has_uneven_illumination"]
+            and metrics["bg_noise_estimate"] < 3.5
+            and metrics["contrast_score"] >= 35.0
+        )
+        if clean_for_kannada:
+            applied.append("clean_digital_bypass")
+        else:
+            if metrics["bg_noise_estimate"] >= 3.8:
+                processed = cv2.fastNlMeansDenoisingColored(processed, None, 4, 4, 7, 17)
+                applied.append("gentle_nlm_denoise")
 
-    # 5. Fine deskew correction
-    processed, skew_angle = deskew_image(processed)
-    metrics["skew_angle"] = round(skew_angle, 2)
-    if abs(skew_angle) > 0.35:
-        applied.append("deskew")
+            if metrics["has_watermark_or_stamp"] or metrics["has_uneven_illumination"]:
+                processed = _normalize_illumination_and_watermark(
+                    processed, suppress_watermark=metrics["has_watermark_or_stamp"]
+                )
+                applied.append("illumination_watermark_norm")
+            elif metrics["is_faded"]:
+                processed = _enhance_faded_kannada(processed)
+                applied.append("faded_kannada_soft")
+            elif metrics["contrast_score"] < 45.0:
+                processed = enhance_contrast(processed, clip_limit=1.6)
+                applied.append("clahe_contrast")
+
+            if metrics["is_blurry"] or metrics["is_low_res"]:
+                processed = _sharpen_text(processed, amount=0.35)
+                applied.append("unsharp_mask")
+
+        processed, skew_angle = deskew_image(processed, strict=True)
+        metrics["skew_angle"] = round(skew_angle, 2)
+        if abs(skew_angle) > 0.75:
+            applied.append("deskew")
+    else:
+        if metrics["is_digital_clean"]:
+            applied.append("clean_digital_bypass")
+        else:
+            if metrics["is_noisy"]:
+                processed = cv2.bilateralFilter(processed, d=5, sigmaColor=35, sigmaSpace=35)
+                applied.append("bilateral_denoise")
+
+            if metrics["has_watermark_or_stamp"] or metrics["has_uneven_illumination"]:
+                processed = _normalize_illumination_and_watermark(
+                    processed, suppress_watermark=metrics["has_watermark_or_stamp"]
+                )
+                applied.append("illumination_watermark_norm")
+            elif metrics["is_faded"]:
+                processed = _enhance_faded_document(processed)
+                applied.append("faded_clahe_adaptive")
+            elif metrics["contrast_score"] < 55.0:
+                processed = enhance_contrast(processed, clip_limit=2.0)
+                applied.append("clahe_contrast")
+
+            if metrics["is_blurry"] or metrics["is_low_res"]:
+                processed = _sharpen_text(processed, amount=0.4)
+                applied.append("unsharp_mask")
+
+        # 5. Fine deskew correction
+        processed, skew_angle = deskew_image(processed)
+        metrics["skew_angle"] = round(skew_angle, 2)
+        if abs(skew_angle) > 0.35:
+            applied.append("deskew")
 
     metrics["preprocessing_applied"] = applied
     return processed, metrics

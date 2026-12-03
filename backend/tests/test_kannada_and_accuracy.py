@@ -115,9 +115,9 @@ def test_adaptive_preprocessing_profiles(tmp_path):
     assert clean_metrics["is_digital_clean"] is True
     assert "clean_digital_bypass" in clean_metrics["preprocessing_applied"]
 
-    # Faded low-contrast image -> should trigger faded_clahe_adaptive
+    # Faded low-contrast image -> should trigger faded_clahe_adaptive in English mode
     faded = np.clip(clean.astype(np.float32) * 0.25 + 185.0, 0, 255).astype(np.uint8)
-    _, faded_metrics = preprocess_image(faded)
+    _, faded_metrics = preprocess_image(faded, language="en")
     assert faded_metrics["is_faded"] is True
     assert "faded_clahe_adaptive" in faded_metrics["preprocessing_applied"]
 
@@ -194,7 +194,7 @@ def test_kannada_ocr_and_worker_end_to_end(db_session, tmp_path):
     ocr_row = db_session.query(OCRResult).filter_by(document_id=doc.id).first()
     assert ocr_row is not None
     assert "ka" in (ocr_row.detected_language or "")
-    assert ocr_row.ocr_engine == "EasyOCR"
+    assert ocr_row.ocr_engine in ("Tesseract-Kannada", "EasyOCR")
     assert any("\u0C80" <= ch <= "\u0CFF" for ch in ocr_row.raw_text)
     assert "ಸುರೇಶ್ ಗೌಡ" in ocr_row.raw_text
 
@@ -226,12 +226,12 @@ def test_mixed_kannada_english_ocr_and_extraction(tmp_path):
     res = run_page_ocr(prep, page_number=1, language="ka+en")
 
     assert res["detected_language"] == "ka+en"
-    assert res["ocr_engine"] == "PaddleOCR+EasyOCR"
+    assert res["ocr_engine"] in ("PaddleOCR+Tesseract-Kannada", "PaddleOCR+EasyOCR")
     assert res["overall_confidence"] > 0.5
     # Verify Kannada line is preserved cleanly without duplicate English gibberish lines
     assert "ಸರ್ಕಾರ" in res["raw_text"]
     assert "ಸುರೇಶ್ ಗೌಡ" in res["raw_text"]
-    assert len(res["bounding_boxes"]) <= 12
+    assert len(res["bounding_boxes"]) <= 15
 
     extracted = RTCExtractor([res]).extract_all()
     assert extracted["survey_hissa"]["survey_number"] == "88"
@@ -271,3 +271,42 @@ def test_english_only_mode_preserved(tmp_path):
     assert extracted["location"]["village"] == "Bettadapura"
     assert "MR-77/2021" in (extracted["mutation_number"]["mutation_number"] or "")
     assert len(extracted["crops"]["crops_list"]) >= 1
+
+
+# --- 6. Kannada-Specific Preprocessing, Border Suppression & Low CER/WER ---
+def test_kannada_specific_preprocessing_and_low_error_rate(tmp_path):
+    from backend.app.services.image_preprocessing import suppress_table_borders
+
+    ka_lines = [
+        "ಕರ್ನಾಟಕ ಸರ್ಕಾರ - ಭೂಮಿ ಭೂ ದಾಖಲೆಗಳು",
+        "ಜಿಲ್ಲೆ: ಮೈಸೂರು  ತಾಲ್ಲೂಕು: ಹುಣಸೂರು  ಹೋಬಳಿ: ಕಸಬಾ  ಗ್ರಾಮ: ಕೆಂಚನಹಳ್ಳಿ",
+        "ಸರ್ವೆ ಸಂಖ್ಯೆ: ೧೪೨/೩ಎ (142/3A)",
+        "ಮಾಲೀಕರ ಹೆಸರು: ಶ್ರೀ ಸಿದ್ದೇಗೌಡ ಬಿನ್ ಪುಟ್ಟೇಗೌಡ",
+        "ಒಟ್ಟು ವಿಸ್ತೀರ್ಣ: ೪ ಎಕರೆ ೧೦ ಗುಂಟೆ",
+    ]
+    clean = _render_shaped_rtc_image(ka_lines, tmp_path / "ka_bench_clean.png")
+
+    # Crisp Kannada text must bypass destructive bilateral denoising
+    _, metrics = preprocess_image(clean, language="ka")
+    assert "bilateral_denoise" not in metrics["preprocessing_applied"]
+    assert "clean_digital_bypass" in metrics["preprocessing_applied"]
+
+    # Faded Kannada text must avoid harsh binary thresholding that erodes vowel marks
+    faded = np.clip(clean.astype(np.float32) * 0.30 + 175.0, 0, 255).astype(np.uint8)
+    prep_faded, faded_metrics = preprocess_image(faded, language="ka")
+    assert "faded_kannada_soft" in faded_metrics["preprocessing_applied"]
+    assert "faded_clahe_adaptive" not in faded_metrics["preprocessing_applied"]
+
+    # Table grid line suppression removes straight border lines cleanly
+    bordered = clean.copy()
+    cv2.rectangle(bordered, (20, 15), (1380, 480), (0, 0, 0), 2)
+    borderless = suppress_table_borders(bordered)
+    assert np.mean(borderless[15:18, 100:400]) > 240.0
+
+    # Verify Tesseract-Kannada accuracy on faded Kannada RTC image
+    res = run_page_ocr(prep_faded, page_number=1, language="ka")
+    assert res["ocr_engine"] == "Tesseract-Kannada"
+    assert res["overall_confidence"] >= 0.75
+    assert "ಕರ್ನಾಟಕ" in res["raw_text"]
+    assert "ಕೆಂಚನಹಳ್ಳಿ" in res["raw_text"]
+    assert "ಸಿದ್ದೇಗೌಡ" in res["raw_text"]

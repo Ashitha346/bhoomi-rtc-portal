@@ -244,19 +244,23 @@ class RTCExtractor:
         if sec9_token:
             anchor_matched = True
             s9_x1, s9_y1, s9_x2, s9_y2 = _get_bbox_rect(sec9_token.get("bbox"))
-            # Find boundary before Section 12/16 crops table
+            # Find horizontal boundary before Section 10 (if present) and vertical boundary before Section 12/16
+            s9_max_x = s9_x2 + 15 * self._scale
             sec12_y = s9_y2 + 500 * self._scale
             for t in self.all_tokens:
                 txt_low = t.get("text", "").lower()
+                bx1, by1, _, _ = _get_bbox_rect(t.get("bbox"))
+                if ("10." in txt_low or "mutation" in txt_low or "ಬದಲಾವಣೆ" in txt_low) and bx1 > s9_x2 - 20 * self._scale and abs(by1 - s9_y1) < 60 * self._scale:
+                    s9_max_x = min(s9_max_x, bx1 - 5.0)
                 if "cultivator details" in txt_low or "crop details" in txt_low or "total cropped" in txt_low or "ಸಾಗುವಳಿ" in txt_low or "ಬೆಳೆ" in txt_low:
-                    cand_y = _get_bbox_rect(t.get("bbox"))[1]
+                    cand_y = by1
                     if cand_y > s9_y2:
                         sec12_y = min(sec12_y, cand_y)
 
             # Filter tokens in Section 9 area
             s9_toks = [
                 t for t in self.all_tokens
-                if (s9_x1 - 40 * self._scale <= _get_bbox_rect(t.get("bbox"))[0] <= s9_x2 + 80 * self._scale)
+                if (s9_x1 - 40 * self._scale <= _get_bbox_rect(t.get("bbox"))[0] <= s9_max_x)
                 and (s9_y2 <= _get_bbox_rect(t.get("bbox"))[1] < sec12_y)
             ]
             s9_toks.sort(key=lambda t: (_get_bbox_rect(t.get("bbox"))[1], _get_bbox_rect(t.get("bbox"))[0]))
@@ -265,12 +269,13 @@ class RTCExtractor:
             for t in s9_toks:
                 txt = t.get("text", "").strip()
                 bx1, by1, bx2, by2 = _get_bbox_rect(t.get("bbox"))
-                if any(h in txt.lower() for h in ["owner name", "extent", "khata", "irrigated", "cultivator", "crop", "liability", "details", "ಮಾಲೀಕರ", "ಖಾತೆ", "ವಿಸ್ತೀರ್ಣ"]):
+                if any(h in txt.lower() for h in ["owner name", "extent", "khata", "irrigated", "cultivator", "crop", "liability", "details", "ಮಾಲೀಕರ", "ಖಾತೆ", "ವಿಸ್ತೀರ್ಣ", "ವಿಸ್ಕೀರ್ಣ", "ದಿನಾಂಕ", "ವಾರಸಾ", "ಹಕ್ಕು", "ಬಾಧ್ಯತೆ"]) or txt in {"ಇಲ್ಲ", "ನಂ."}:
                     continue
-                if txt.startswith("Share:"):
+                if txt.startswith("Share:") or txt.startswith("ಪಾಲು:"):
                     curr_owner["share"] = txt
                     val_tokens.append(t)
-                    owners.append(curr_owner)
+                    if "name" in curr_owner:
+                        owners.append(curr_owner)
                     curr_owner = {}
                     continue
                 if re.match(r"^(?:S/o|W/o|D/o|C/o)\b", txt, re.IGNORECASE):
@@ -297,10 +302,13 @@ class RTCExtractor:
         if not owners:
             for t in self.all_tokens:
                 text = t.get("text", "")
-                m = re.search(r"(?:owner(?:\s*name)?|landowner|ಖಾತೆದಾರರ\s*ಹೆಸರು|ಕಬ್ಜೆದಾರರ\s*ಹೆಸರು|ಮಾಲೀಕರ\s*ಹೆಸರು|ಹಿಡುವಳಿದಾರರ\s*ಹೆಸರು)[\s\.:]+([A-Za-z\u0C80-\u0CFF\s]{3,50})", text, re.IGNORECASE)
+                m = re.search(r"(?:owner\s+name|owner|landowner|ಖಾತೆದಾರರ\s*ಹೆಸರು|ಕಬ್ಜೆದಾರರ\s*ಹೆಸರು|ಮಾಲೀಕರ\s*ಹೆಸರು|ಹಿಡುವಳಿದಾರರ\s*ಹೆಸರು)[\s\.:]+([A-Za-z\u0C80-\u0CFF\s]{3,50})", text, re.IGNORECASE)
                 if m:
                     clean_name = m.group(1).strip()
-                    if not any(_fuzzy_match(a, clean_name) for a in other_field_anchors):
+                    if (
+                        clean_name.lower() not in {"name", "owner name", "details", "ಹೆಸರು", "ವಿವರ"}
+                        and not any(_fuzzy_match(a, clean_name) for a in other_field_anchors)
+                    ):
                         owners.append({"name": clean_name, "raw": text, "token": t})
                         val_tokens.append(t)
                         anchor_matched = True
@@ -512,19 +520,31 @@ class RTCExtractor:
         ]:
             for t in self.all_tokens:
                 txt = t.get("text", "").lower().strip()
-                if any(a in txt for a in anchor_list) and not any(k in txt for k in ["extent", "name", "crop", "survey", "details"]):
+                txt_clean = re.sub(r"[:\s]+", "", txt)
+                has_inline_val = bool(
+                    re.search(r"(?:village|hobli|taluk|taluka|district|ಗ್ರಾಮ|ಹೋಬಳಿ|ತಾಲ್ಲೂಕು|ತಾಲೂಕು|ಜಿಲ್ಲೆ)\s*[:.]\s*\S+", txt)
+                )
+                is_hdr = (
+                    not has_inline_val
+                    and len(txt_clean) <= 22
+                    and any(a in txt or _fuzzy_match(a, txt_clean, threshold=0.68) for a in anchor_list)
+                )
+                if is_hdr and not any(k in txt for k in ["extent", "name", "crop", "survey", "details", "ಹೆಸರು", "ವಿವರ", "ಬೆಳೆ", "ವಿಸ್ತೀರ್ಣ"]):
                     ax1, ay1, ax2, ay2 = _get_bbox_rect(t.get("bbox"))
-                    # Look for value below
+                    # Look for value below in the same header cell/column
                     candidates = []
                     for ct in self.all_tokens:
                         if ct is t: continue
                         cx1, cy1, cx2, cy2 = _get_bbox_rect(ct.get("bbox"))
-                        if (cy1 >= ay1) and (cy1 - ay2 <= 120 * self._scale) and abs((cx1 + cx2)/2.0 - (ax1 + ax2)/2.0) < 75 * self._scale:
+                        aligned = (abs((cx1 + cx2) / 2.0 - (ax1 + ax2) / 2.0) < 75 * self._scale) or (abs(cx1 - ax1) < 60 * self._scale)
+                        if (cy1 > ay1) and (cy1 - ay2 <= 120 * self._scale) and aligned:
                             candidates.append((cy1, ct.get("text", "").strip(), ct))
                     candidates.sort(key=lambda x: x[0])
                     for c in candidates:
                         val = c[1]
-                        if not any(k in val.lower() for k in ["district", "taluk", "hobli", "village", "survey", "year", "surnoc", "ಜಿಲ್ಲೆ", "ತಾಲ್ಲೂಕು", "ತಾಲೂಕು", "ಹೋಬಳಿ", "ಗ್ರಾಮ"]):
+                        if re.match(r"^\d+\.\s", val):
+                            continue
+                        if not any(k in val.lower() for k in ["district", "taluk", "hobli", "village", "survey", "year", "surnoc", "mutation", "crop", "extent", "owner", "ಜಿಲ್ಲೆ", "ತಾಲ್ಲೂಕು", "ತಾಲೂಕು", "ಹೋಬಳಿ", "ಗ್ರಾಮ", "ಸರ್ವೆ", "ವರ್ಷ", "ಮ್ಯುಟೇಶನ್", "ಬೆಳೆ", "ವಿಸ್ತೀರ್ಣ", "ಮಾಲೀಕ"]):
                             if set_attr == "district" and not district:
                                 district = val
                                 val_tokens.append(c[2])
@@ -619,13 +639,14 @@ class RTCExtractor:
         raw_text = None
         anchor_matched = False
 
-        # 1. Search for "MR X/YYYY-YYYY" format anywhere
+        # 1. Search for "MR X/YYYY-YYYY" or Kannada "ಎಂ.ಆರ್. X/YYYY-YYYY" format anywhere
         for t in self.all_tokens:
-            text = t.get("text", "").strip()
-            m_mr = re.search(r"\b(MR\s*[\d/ -]+)\b", text)
-            if m_mr and len(m_mr.group(1)) >= 4 and not any(k in m_mr.group(1).lower() for k in ["no", "number"]):
+            raw_tok = t.get("text", "").strip()
+            text = _normalize_digits(raw_tok)
+            m_mr = re.search(r"((?:ಎಂ\.?\s*ಆರ್\.?|MR)\s*[\d/ -]+)", text)
+            if m_mr and re.search(r"\d", m_mr.group(1)) and len(m_mr.group(1)) >= 4 and not any(k in m_mr.group(1).lower() for k in ["no", "number"]):
                 mutation_no = m_mr.group(1).strip()
-                raw_text = text
+                raw_text = raw_tok
                 val_tokens = [t]
                 anchor_matched = True
                 break
@@ -652,15 +673,20 @@ class RTCExtractor:
                         raw_text = raw_tok
                         val_tokens = [t]
                         break
-                    adj = _find_adjacent_tokens(t, self.all_tokens, "right", max_dist=250 * self._scale)
-                    if adj:
-                        candidate_raw = adj[0].get("text", "").strip()
+                    adj = _find_adjacent_tokens(t, self.all_tokens, "right", max_dist=250 * self._scale) + \
+                          _find_adjacent_tokens(t, self.all_tokens, "below", max_dist=250 * self._scale)
+                    for cand_tok in adj:
+                        candidate_raw = cand_tok.get("text", "").strip()
                         candidate_text = _normalize_digits(candidate_raw)
+                        if re.match(r"^\d+\.\s", candidate_text):
+                            continue
                         if re.search(r"[0-9]", candidate_text) and candidate_text.lower() not in ["no", "number", "num"]:
                             mutation_no = candidate_text
                             raw_text = candidate_raw
-                            val_tokens = [adj[0]]
+                            val_tokens = [cand_tok]
                             break
+                    if mutation_no:
+                        break
 
         if mutation_no:
             ocr_conf = float(np.mean([t["confidence"] for t in val_tokens])) if val_tokens else 0.8
