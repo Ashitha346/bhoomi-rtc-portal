@@ -17,10 +17,12 @@ class ProcessingStatus(str, enum.Enum):
     REUPLOAD_REQUIRED = "REUPLOAD_REQUIRED"
 
 class VerificationStatus(str, enum.Enum):
+    NOT_STARTED = "NOT_STARTED"
     PENDING_VERIFICATION = "PENDING_VERIFICATION"
     UNDER_VERIFICATION = "UNDER_VERIFICATION"
     VERIFIED = "VERIFIED"
     REPROCESS_REQUIRED = "REPROCESS_REQUIRED"
+    FAILED = "FAILED"
 
 class Document(Base):
     __tablename__ = "documents"
@@ -45,7 +47,7 @@ class Document(Base):
     )
     verification_status = Column(
         Enum(VerificationStatus, name="verification_status_enum", native_enum=False),
-        default=VerificationStatus.PENDING_VERIFICATION,
+        default=VerificationStatus.NOT_STARTED,
         nullable=False,
         index=True
     )
@@ -67,4 +69,6 @@ class Document(Base):
     __table_args__ = (
         Index("ix_documents_uploader_date", "uploaded_by_id", "uploaded_at"),
         Index("ix_documents_status_composite", "processing_status", "verification_status"),
+        Index("ix_documents_uploader_type_date", "uploaded_by_id", "document_type", "uploaded_at"),
+        Index("ix_documents_uploader_status_date", "uploaded_by_id", "processing_status", "uploaded_at"),
     )

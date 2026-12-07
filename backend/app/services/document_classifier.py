@@ -3,7 +3,25 @@ from typing import Dict, Any, Tuple
 import cv2
 import numpy as np
 
-SUPPORTED_DOCUMENT_TYPES = {"RTC", "CADASTRAL_MAP", "AGREEMENT_OF_SALE", "AUTO"}
+UPLOAD_DOCUMENT_TYPES = [
+    {
+        "id": "RTC",
+        "label_en": "RTC / Pahani",
+        "label_ka": "ಆರ್‌ಟಿಸಿ / ಪಹಣಿ",
+    },
+    {
+        "id": "CADASTRAL_MAP",
+        "label_en": "Cadastral map",
+        "label_ka": "ಕ್ಯಾಡಾಸ್ಟ್ರಲ್ ನಕ್ಷೆ",
+    },
+    {
+        "id": "AGREEMENT_OF_SALE",
+        "label_en": "Agreement of sale",
+        "label_ka": "ಮಾರಾಟದ ಒಪ್ಪಂದ",
+    },
+]
+
+SUPPORTED_DOCUMENT_TYPES = {item["id"] for item in UPLOAD_DOCUMENT_TYPES} | {"AUTO"}
 
 
 def normalize_document_type(doc_type: str | None) -> str:

@@ -1,25 +1,58 @@
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import asc, desc, or_
 
+from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models.employee import Employee, EmployeeRole
 from backend.app.models.document import Document, ProcessingStatus, VerificationStatus
 from backend.app.models.processing_job import ProcessingJob, JobStatus
-from backend.app.schemas.document import DocumentUploadResponse, DocumentListResponse, DocumentListItem
+from backend.app.schemas.document import (
+    DocumentConfigResponse,
+    DocumentUploadResponse,
+    DocumentListResponse,
+    DocumentListItem,
+    DocumentDetailResponse,
+    DocumentTimelineStep,
+)
 from backend.app.routers.auth import get_current_employee, require_uploader
-from backend.app.services.validation_service import validate_document_file, ValidationError
+from backend.app.services.validation_service import validate_document_file, ValidationError, ALLOWED_EXTENSIONS
 from backend.app.services.storage_service import save_document_file, sanitize_filename
 from backend.app.services.audit_service import log_audit
 from backend.app.services.ocr_service import normalize_ocr_language
-from backend.app.services.document_classifier import normalize_document_type
+from backend.app.services.document_classifier import normalize_document_type, UPLOAD_DOCUMENT_TYPES
+from backend.app.services.status_service import (
+    resolve_lifecycle_status,
+    get_verified_timestamp,
+    get_latest_failure_reason,
+    build_uploader_timeline,
+    ist_day_bounds,
+    FAILED_PROCESSING_STATUSES,
+    IN_PROGRESS_PROCESSING_STATUSES,
+)
 from backend.app.worker import wake_worker, retry_failed_job
 
 router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
+
+
+@router.get("/config", response_model=DocumentConfigResponse)
+def get_upload_config(
+    current_employee: Employee = Depends(get_current_employee),
+):
+    """Return shared upload validation limits, document types, and configured display timezone."""
+    return DocumentConfigResponse(
+        max_file_size_bytes=settings.MAX_FILE_SIZE_BYTES,
+        allowed_extensions=sorted(ALLOWED_EXTENSIONS),
+        min_image_width=settings.MIN_IMAGE_WIDTH,
+        min_image_height=settings.MIN_IMAGE_HEIGHT,
+        timezone=settings.APP_TIMEZONE,
+        document_types=UPLOAD_DOCUMENT_TYPES,
+    )
+
 
 @router.post("/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
@@ -30,21 +63,23 @@ async def upload_document(
     current_employee: Employee = Depends(require_uploader),
     db: Session = Depends(get_db),
 ):
-    """Upload an RTC land record document (JPG, PNG, or PDF).
-    Restricted strictly to authenticated government employees with the UPLOADER role.
+    """Upload a land record document (JPG, PNG, or PDF).
+    Restricted strictly to authenticated employees with the UPLOADER role.
     """
     client_ip = request.client.host if request.client else "unknown"
 
-    # Enforce supported document types: RTC, CADASTRAL_MAP, AGREEMENT_OF_SALE, or AUTO
+    # Enforce supported document types from single backend list
     try:
         doc_type_clean = normalize_document_type(document_type)
     except ValueError:
+        allowed_ids = [item["id"] for item in UPLOAD_DOCUMENT_TYPES]
+        quoted_ids = ", ".join(f"'{tid}'" for tid in allowed_ids[:-1]) + f", and '{allowed_ids[-1]}'"
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "error_code": "INVALID_DOCUMENT_TYPE",
-                "message_en": "Only 'RTC', 'CADASTRAL_MAP', and 'AGREEMENT_OF_SALE' (or 'AUTO') documents are supported in this release.",
-                "message_ka": "ಈ ಆವೃತ್ತಿಯಲ್ಲಿ 'RTC', 'CADASTRAL_MAP', ಮತ್ತು 'AGREEMENT_OF_SALE' (ಅಥವಾ 'AUTO') ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
+                "message_en": f"Only {quoted_ids} documents are supported.",
+                "message_ka": f"ಕೇವಲ {quoted_ids} ದಾಖಲೆಗಳನ್ನು ಮಾತ್ರ ಬೆಂಬಲಿಸಲಾಗುತ್ತದೆ.",
             },
         )
 
@@ -64,11 +99,10 @@ async def upload_document(
     content = await file.read()
     orig_filename = sanitize_filename(file.filename or "unknown.pdf")
 
-    # 1. Validation phase (State: VALIDATING)
+    # 1. Validation phase
     try:
         mime_type, ext = validate_document_file(content, orig_filename)
     except ValidationError as ve:
-        # Audit log failed validation
         log_audit(
             db=db,
             action="DOCUMENT_UPLOAD_FAILED",
@@ -95,7 +129,7 @@ async def upload_document(
             detail={"error_code": "STORAGE_ERROR", "message_en": "Failed to persist document to storage.", "details": str(e)},
         )
 
-    # 3. Persistence phase: Record in PostgreSQL with status OCR_PENDING
+    # 3. Persistence phase: Record in PostgreSQL with OCR_PENDING and verification NOT_STARTED
     doc = Document(
         document_type=doc_type_clean,
         original_filename=orig_filename,
@@ -105,7 +139,7 @@ async def upload_document(
         file_size=file_size,
         uploaded_by_id=current_employee.id,
         processing_status=ProcessingStatus.OCR_PENDING,
-        verification_status=VerificationStatus.PENDING_VERIFICATION,
+        verification_status=VerificationStatus.NOT_STARTED,
     )
     db.add(doc)
     db.flush()
@@ -140,19 +174,40 @@ async def upload_document(
 
     wake_worker()
 
-    return doc
+    resolved = resolve_lifecycle_status(doc)
+    return DocumentUploadResponse(
+        id=doc.id,
+        document_type=doc.document_type,
+        original_filename=doc.original_filename,
+        file_size=doc.file_size,
+        file_hash=doc.file_hash,
+        processing_status=doc.processing_status,
+        verification_status=VerificationStatus(resolved["verification_status"]),
+        lifecycle_status=resolved["lifecycle_status"],
+        badge_status=resolved["badge_status"],
+        status_group=resolved["status_group"],
+        uploaded_at=doc.uploaded_at,
+    )
+
 
 @router.get("", response_model=DocumentListResponse)
 def list_documents(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status_filter: Optional[str] = Query(None, alias="status"),
+    status_group: Optional[str] = Query(None),
+    document_type: Optional[str] = Query(None),
+    date_from: Optional[date] = Query(None),
+    date_to: Optional[date] = Query(None),
+    q: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    sort_by: str = Query("uploaded"),
+    sort_dir: str = Query("desc"),
     current_employee: Employee = Depends(get_current_employee),
     db: Session = Depends(get_db),
 ):
-    """List documents with pagination and filters.
-    Uploaders see their own uploads; Verifiers see all documents.
+    """List documents with filtering, IST date range, sorting, and pagination.
+    Uploaders see only their own uploads; Verifiers see all documents.
     """
     query = db.query(Document)
 
@@ -163,20 +218,74 @@ def list_documents(
     if status_filter:
         query = query.filter(Document.processing_status == status_filter)
 
-    if search:
-        query = query.filter(Document.original_filename.ilike(f"%{search.strip()}%"))
+    if status_group:
+        grp = status_group.strip().lower()
+        if grp == "verified":
+            query = query.filter(
+                or_(
+                    Document.processing_status == ProcessingStatus.VERIFIED,
+                    Document.verification_status == VerificationStatus.VERIFIED,
+                )
+            )
+        elif grp == "attention":
+            query = query.filter(
+                or_(
+                    Document.processing_status.in_(list(FAILED_PROCESSING_STATUSES)),
+                    Document.verification_status == VerificationStatus.FAILED,
+                )
+            )
+        elif grp == "in_progress":
+            query = query.filter(
+                Document.processing_status.in_(list(IN_PROGRESS_PROCESSING_STATUSES)),
+                Document.verification_status != VerificationStatus.VERIFIED,
+                Document.verification_status != VerificationStatus.FAILED,
+            )
+
+    if document_type and document_type.strip().upper() not in ("", "ALL"):
+        query = query.filter(Document.document_type == document_type.strip().upper())
+
+    if date_from:
+        start_utc, _ = ist_day_bounds(date_from)
+        query = query.filter(Document.uploaded_at >= start_utc)
+    if date_to:
+        _, end_utc = ist_day_bounds(date_to)
+        query = query.filter(Document.uploaded_at <= end_utc)
+
+    term = (q if q is not None else search) or ""
+    term = term.strip()
+    if term:
+        query = query.filter(
+            or_(
+                Document.original_filename.ilike(f"%{term}%"),
+                Document.id.ilike(f"{term}%"),
+            )
+        )
+
+    sort_col_map = {
+        "name": Document.original_filename,
+        "uploaded": Document.uploaded_at,
+        "verified": Document.updated_at,
+        "size": Document.file_size,
+        "status": Document.processing_status,
+    }
+    sort_col = sort_col_map.get(sort_by.strip().lower(), Document.uploaded_at)
+    order_fn = asc if sort_dir.strip().lower() == "asc" else desc
 
     total = query.count()
     items = (
-        query.order_by(desc(Document.uploaded_at))
+        query.order_by(order_fn(sort_col), desc(Document.uploaded_at))
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()
     )
 
+    is_uploader = current_employee.role == EmployeeRole.UPLOADER
     result_items = []
     for d in items:
-        uploader_name = d.uploaded_by.full_name if d.uploaded_by else "Unknown"
+        resolved = resolve_lifecycle_status(d)
+        verified_at = get_verified_timestamp(db, d)
+        failure_msg = get_latest_failure_reason(db, d)
+
         result_items.append(
             DocumentListItem(
                 id=d.id,
@@ -184,10 +293,16 @@ def list_documents(
                 original_filename=d.original_filename,
                 file_size=d.file_size,
                 processing_status=d.processing_status,
-                verification_status=d.verification_status,
+                verification_status=VerificationStatus(resolved["verification_status"]),
+                lifecycle_status=resolved["lifecycle_status"],
+                badge_status=resolved["badge_status"],
+                status_group=resolved["status_group"],
                 uploaded_at=d.uploaded_at,
-                uploader_name=uploader_name,
-                assigned_verifier_id=d.assigned_verifier_id,
+                verified_at=verified_at,
+                failure_message_en=failure_msg["en"] if failure_msg else None,
+                failure_message_ka=failure_msg["ka"] if failure_msg else None,
+                uploader_name=d.uploaded_by.full_name if d.uploaded_by else "Unknown",
+                assigned_verifier_id=None if is_uploader else d.assigned_verifier_id,
             )
         )
 
@@ -198,13 +313,16 @@ def list_documents(
         page_size=page_size,
     )
 
-@router.get("/{document_id}")
+
+@router.get("/{document_id}", response_model=DocumentDetailResponse)
 def get_document(
     document_id: str,
     current_employee: Employee = Depends(get_current_employee),
     db: Session = Depends(get_db),
 ):
-    """Get metadata for a single document."""
+    """Get metadata and lifecycle timeline for a single document.
+    Excludes extracted land-record values, verifier identity, and raw stack traces.
+    """
     doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
@@ -212,26 +330,36 @@ def get_document(
     if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this document")
 
-    latest_job = (
-        db.query(ProcessingJob)
-        .filter(ProcessingJob.document_id == doc.id)
-        .order_by(desc(ProcessingJob.scheduled_at))
-        .first()
+    resolved = resolve_lifecycle_status(doc)
+    verified_at = get_verified_timestamp(db, doc)
+    failure_msg = get_latest_failure_reason(db, doc)
+    timeline = [
+        DocumentTimelineStep(
+            key=step["key"],
+            state=step["state"],
+            timestamp=step["timestamp"],
+        )
+        for step in build_uploader_timeline(db, doc)
+    ]
+
+    return DocumentDetailResponse(
+        id=doc.id,
+        document_type=doc.document_type,
+        original_filename=doc.original_filename,
+        file_size=doc.file_size,
+        mime_type=doc.mime_type,
+        lifecycle_status=resolved["lifecycle_status"],
+        badge_status=resolved["badge_status"],
+        status_group=resolved["status_group"],
+        processing_status=doc.processing_status,
+        verification_status=VerificationStatus(resolved["verification_status"]),
+        uploaded_at=doc.uploaded_at,
+        verified_at=verified_at,
+        failure_message_en=failure_msg["en"] if failure_msg else None,
+        failure_message_ka=failure_msg["ka"] if failure_msg else None,
+        timeline=timeline,
     )
 
-    return {
-        "id": doc.id,
-        "document_type": doc.document_type,
-        "original_filename": doc.original_filename,
-        "file_size": doc.file_size,
-        "file_hash": doc.file_hash,
-        "mime_type": doc.mime_type,
-        "processing_status": doc.processing_status,
-        "verification_status": doc.verification_status,
-        "uploaded_at": doc.uploaded_at,
-        "uploader_name": doc.uploaded_by.full_name if doc.uploaded_by else None,
-        "error_message": latest_job.error_message if latest_job else None,
-    }
 
 @router.get("/{document_id}/file")
 def get_document_file(
@@ -247,7 +375,6 @@ def get_document_file(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    # Access control
     if current_employee.role == EmployeeRole.UPLOADER and doc.uploaded_by_id != current_employee.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

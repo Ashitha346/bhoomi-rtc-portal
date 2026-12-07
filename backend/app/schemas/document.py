@@ -3,6 +3,22 @@ from typing import List, Optional, Dict
 from pydantic import BaseModel
 from backend.app.models.document import ProcessingStatus, VerificationStatus
 
+
+class DocumentTypeOption(BaseModel):
+    id: str
+    label_en: str
+    label_ka: str
+
+
+class DocumentConfigResponse(BaseModel):
+    max_file_size_bytes: int
+    allowed_extensions: List[str]
+    min_image_width: int
+    min_image_height: int
+    timezone: str
+    document_types: List[DocumentTypeOption]
+
+
 class DocumentUploadResponse(BaseModel):
     id: str
     document_type: str
@@ -11,9 +27,13 @@ class DocumentUploadResponse(BaseModel):
     file_hash: str
     processing_status: ProcessingStatus
     verification_status: VerificationStatus
+    lifecycle_status: Optional[str] = None
+    badge_status: Optional[str] = None
+    status_group: Optional[str] = None
     uploaded_at: datetime
 
     model_config = {"from_attributes": True}
+
 
 class DocumentListItem(BaseModel):
     id: str
@@ -22,17 +42,57 @@ class DocumentListItem(BaseModel):
     file_size: int
     processing_status: ProcessingStatus
     verification_status: VerificationStatus
+    lifecycle_status: str
+    badge_status: str
+    status_group: str
     uploaded_at: datetime
+    verified_at: Optional[datetime] = None
+    failure_message_en: Optional[str] = None
+    failure_message_ka: Optional[str] = None
     uploader_name: Optional[str] = None
     assigned_verifier_id: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
 
 class DocumentListResponse(BaseModel):
     total: int
     items: List[DocumentListItem]
     page: int
     page_size: int
+
+
+class DocumentTimelineStep(BaseModel):
+    key: str
+    state: str
+    timestamp: Optional[datetime] = None
+
+
+class DocumentDetailResponse(BaseModel):
+    id: str
+    document_type: str
+    original_filename: str
+    file_size: int
+    mime_type: str
+    lifecycle_status: str
+    badge_status: str
+    status_group: str
+    processing_status: ProcessingStatus
+    verification_status: VerificationStatus
+    uploaded_at: datetime
+    verified_at: Optional[datetime] = None
+    failure_message_en: Optional[str] = None
+    failure_message_ka: Optional[str] = None
+    timeline: List[DocumentTimelineStep]
+
+
+class DailyUploadCount(BaseModel):
+    date: str
+    day: int
+    label: str
+    count: int
+    is_today: bool
+
 
 class UploaderAnalyticsResponse(BaseModel):
     total_uploaded: int
@@ -44,6 +104,11 @@ class UploaderAnalyticsResponse(BaseModel):
     pending_ocr: int
     failed_uploads: int
     status_counts: Dict[str, int]
+    group_counts: Dict[str, int]
+    badge_counts: Dict[str, int]
+    daily_uploads: List[DailyUploadCount]
+    timezone: str
+
 
 class VerifierAnalyticsResponse(BaseModel):
     total_assigned: int
@@ -53,6 +118,7 @@ class VerifierAnalyticsResponse(BaseModel):
     processed_today: int
     average_verification_time_seconds: Optional[float] = None
     average_verification_time_formatted: Optional[str] = None
+
 
 class VerifierHistoryItem(BaseModel):
     document_id: str
@@ -64,6 +130,7 @@ class VerifierHistoryItem(BaseModel):
     assigned_verifier_id: Optional[str] = None
     assigned_verifier_name: Optional[str] = None
     uploader_name: Optional[str] = None
+
 
 class VerifierHistoryResponse(BaseModel):
     total: int

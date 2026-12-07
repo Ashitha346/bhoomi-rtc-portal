@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terra upload preview</title>
+<style>
+:root{--b900:#063B00;--b700:#266210;--b500:#90B800;--b300:#E1E100;--surface:#F2F6E0;--line:#D3DDB8;--muted:#4E6B45;--red:#B42318}
+*{box-sizing:border-box}html,body{margin:0}
+body{font-family:"Noto Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--surface);color:var(--b900);font-size:14px}
+button,select,input{font-family:inherit}button{cursor:pointer}
+.nav{background:#fff;border-bottom:1px solid var(--line)}
+.nav-in{max-width:1240px;margin:0 auto;padding:0 32px;height:68px;display:flex;align-items:center;gap:40px}
+.nav img{height:44px;width:auto;display:block}
+.links{display:flex;gap:28px;height:100%}
+.links a{display:flex;align-items:center;height:100%;font-weight:500;color:var(--muted);border-bottom:3px solid transparent;padding-top:3px}
+.links a.on{color:var(--b900);border-bottom-color:var(--b500)}
+.right{margin-left:auto;display:flex;align-items:center;gap:20px}
+.user{text-align:right;line-height:1.3}.user b{font-weight:600}.user span{display:block;font-size:12px;color:var(--muted)}
+.ghost{border:1px solid var(--line);background:#fff;border-radius:6px;padding:9px 14px;font-weight:500;font-size:13px;color:var(--b900)}.ghost:hover{border-color:var(--b500)}
+main{max-width:1240px;margin:0 auto;padding:28px 32px 48px}
+h1{margin:0;font-size:26px;font-weight:600}.lead{color:var(--muted);margin:4px 0 22px}
+.layout{display:grid;grid-template-columns:7fr 4fr;gap:16px;align-items:start}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px}
+.sec{padding:26px}.sec h2{margin:0 0 14px;font-size:16px;font-weight:600}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:22px}
+label{display:block;font-size:14px;font-weight:500;margin-bottom:6px}
+select{width:100%;height:44px;border:1px solid var(--line);border-radius:6px;padding:0 12px;font-size:14.5px;color:var(--b900);background:#fff;outline:none}
+select:focus{border-color:var(--b700);box-shadow:0 0 0 2px var(--b500)}
+.hint{font-size:12.5px;color:var(--muted);margin-top:6px}
+.drop{border:1.5px dashed #AFC66B;border-radius:8px;background:#FAFCF2;text-align:center;padding:44px 20px;transition:.15s;cursor:pointer}
+.drop:hover,.drop.over{border-color:var(--b700);background:#F4F8E4}
+.drop svg{color:var(--b700)}.drop .t{font-weight:600;margin:12px 0 4px;font-size:15px}.drop .t u{color:var(--b700);text-decoration-thickness:1.5px}
+.drop .s{color:var(--muted);font-size:12.5px}
+.file{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:8px;padding:14px 16px;background:#fff}
+.file .ic{width:40px;height:40px;border-radius:6px;background:#E3F1D6;color:#1E5410;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+.file .n{font-weight:600;word-break:break-all}.file .m{font-size:12.5px;color:var(--muted);margin-top:2px}
+.file .x{margin-left:auto;border:0;background:none;font-size:22px;line-height:1;color:var(--muted)}
+.err{background:#FBE4E1;color:#8E1B10;border-left:3px solid var(--red);border-radius:4px;padding:11px 14px;font-size:13px;margin-top:12px}
+.actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
+.primary{background:var(--b700);color:#fff;border:0;border-radius:6px;padding:12px 22px;font-weight:600;font-size:14px;min-width:160px}
+.primary:hover:not(:disabled){background:var(--b900)}.primary:disabled{background:#B9C9A8;cursor:not-allowed}
+.prog{margin-top:18px}.prog .row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:8px}
+.track{height:8px;background:#EEF2DD;border-radius:4px;overflow:hidden}.track i{display:block;height:100%;width:0;background:var(--b700);transition:width .2s}
+.done{text-align:center;padding:26px 10px}
+.ok{width:52px;height:52px;border-radius:50%;background:#E3F1D6;color:var(--b700);display:flex;align-items:center;justify-content:center;margin:0 auto 14px}
+.done h2{margin:0 0 6px;font-size:18px}.done p{margin:0;color:var(--muted)}
+.meta{display:inline-grid;grid-template-columns:auto auto;gap:8px 22px;text-align:left;margin:20px 0 22px;font-size:13.5px}.meta span{color:var(--muted)}
+.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-size:12px;font-weight:600;background:#FFF3CD;color:#7A5200}
+.done .actions{justify-content:center;margin-top:0}
+ul.tips{list-style:none;margin:0;padding:0}ul.tips li{position:relative;padding:0 0 12px 24px;font-size:13.5px;line-height:1.5}
+ul.tips li:before{content:"";position:absolute;left:2px;top:6px;width:9px;height:5px;border-left:2px solid var(--b700);border-bottom:2px solid var(--b700);transform:rotate(-45deg)}
+ol.steps{list-style:none;margin:0;padding:0;counter-reset:s}ol.steps li{counter-increment:s;position:relative;padding:0 0 14px 34px;font-size:13.5px;line-height:1.5}
+ol.steps li:before{content:counter(s);position:absolute;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--surface);border:1px solid var(--line);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center}
+ol.steps b{display:block;font-weight:600}ol.steps span{color:var(--muted)}
+.side{display:grid;gap:16px}.side .note{font-size:12.5px;color:var(--muted);margin-top:4px}.side a{color:var(--b700);font-weight:600}
+.foot{text-align:center;color:var(--muted);font-size:12px;margin-top:22px}
+.hide{display:none}
+</style></head><body>
+<div class="nav"><div class="nav-in">
+<img src="file:///mnt/user-data/outputs/terra-brand/terra-logo.svg" alt="Terra">
+<nav class="links"><a class="on">Upload</a><a>Dashboard</a><a>History</a></nav>
+<div class="right"><span style="font-weight:600">ಕನ್ನಡ</span><div class="user"><b>Test Uploader</b><span>Document uploader</span></div><button class="ghost">Sign out</button></div>
+</div></div>
+<main>
+<h1>Upload document</h1><p class="lead">Add a scanned RTC document. It is checked, stored and sent for text recognition automatically.</p>
+<div class="layout">
+<div class="card sec" id="main">
+<div id="formview">
+<div class="fields">
+<div><label for="type">Document type</label><select id="type"><option>RTC / Pahani (Form 16)</option></select><div class="hint">More document types will be added later.</div></div>
+<div><label for="lang">Document language</label><select id="lang"><option>English</option><option>Kannada</option></select><div class="hint">Choose the main language printed on the document.</div></div>
+</div>
+<input type="file" id="fi" class="hide" accept=".jpg,.jpeg,.png,.pdf">
+<div class="drop" id="drop"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+<div class="t">Drag and drop a file here, or <u>browse</u></div><div class="s">JPG, JPEG, PNG or PDF · up to 15 MB · at least 200 × 200 px</div></div>
+<div id="filebox"></div><div id="errbox"></div>
+<div class="prog hide" id="prog"><div class="row"><span>Uploading…</span><b id="pct">0%</b></div><div class="track"><i id="bar"></i></div></div>
+<div class="actions"><button class="ghost" id="clear" style="padding:12px 18px;display:none">Clear</button><button class="primary" id="go" disabled>Upload document</button></div>
+</div>
+<div class="done hide" id="doneview"><div class="ok"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+<h2>Document uploaded</h2><p>It has been queued for text recognition.</p>
+<div class="meta"><span>File</span><b id="dn"></b><span>Document ID</span><b id="did" style="font-family:ui-monospace,Consolas,monospace;font-weight:500"></b><span>Status</span><div><span class="badge">Queued for OCR</span></div></div>
+<div class="actions"><button class="ghost" id="again" style="padding:12px 18px">Upload another</button><button class="primary" id="dash">View in dashboard</button></div></div>
+</div>
+<div class="side">
+<div class="card sec"><h2>For a good result</h2><ul class="tips"><li>Include the whole page, with all four corners visible.</li><li>Keep the page upright and flat.</li><li>Use even lighting, without shadows or glare.</li><li>A resolution of 300 DPI or higher reads best.</li></ul></div>
+<div class="card sec"><h2>What happens next</h2><ol class="steps"><li><b>Checked</b><span>The file type, size and readability are verified.</span></li><li><b>Read</b><span>Text and key fields are extracted automatically.</span></li><li><b>Reviewed</b><span>A verifier checks every value before it is approved.</span></li></ol><div class="note">Track progress on the <a>Dashboard</a>.</div></div>
+</div></div>
+<div class="foot">Design preview</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);let file=null;
+const OK=["jpg","jpeg","png","pdf"],MAX=15*1024*1024;
+const size=b=>b>1048576?(b/1048576).toFixed(1)+" MB":Math.max(1,Math.round(b/1024))+" KB";
+function show(msg){$("errbox").innerHTML=msg?`<div class="err">${msg}</div>`:""}
+function pick(f){show("");file=null;$("filebox").innerHTML="";$("go").disabled=true;$("clear").style.display="none";if(!f)return;
+const ext=f.name.split(".").pop().toLowerCase();
+if(!OK.includes(ext)){show("<b>Unsupported file type.</b> Please upload a JPG, JPEG, PNG or PDF file.");$("clear").style.display="";return}
+if(f.size>MAX){show("<b>File is too large.</b> The maximum size is 15 MB.");$("clear").style.display="";return}
+file=f;$("filebox").innerHTML=`<div class="file" style="margin-top:14px"><div class="ic">${ext.toUpperCase()}</div><div><div class="n">${f.name}</div><div class="m">${size(f.size)} · ready to upload</div></div><button class="x" id="rm" aria-label="Remove">×</button></div>`;
+$("rm").onclick=()=>{$("fi").value="";pick(null)};$("go").disabled=false;$("clear").style.display=""}
+$("drop").onclick=()=>$("fi").click();$("fi").onchange=e=>pick(e.target.files[0]);
+["dragover","dragenter"].forEach(t=>$("drop").addEventListener(t,e=>{e.preventDefault();$("drop").classList.add("over")}));
+["dragleave","drop"].forEach(t=>$("drop").addEventListener(t,e=>{e.preventDefault();$("drop").classList.remove("over")}));
+$("drop").addEventListener("drop",e=>pick(e.dataTransfer.files[0]));
+$("clear").onclick=()=>{$("fi").value="";pick(null)};
+$("go").onclick=()=>{$("go").disabled=true;$("clear").style.display="none";$("prog").classList.remove("hide");let p=0;
+const t=setInterval(()=>{p+=14;if(p>=100){p=100;clearInterval(t);setTimeout(()=>{$("dn").textContent=file.name;$("did").textContent="9c3f1e7a…";$("formview").classList.add("hide");$("doneview").classList.remove("hide")},250)}$("bar").style.width=p+"%";$("pct").textContent=p+"%"},180)};
+$("again").onclick=()=>{$("fi").value="";$("prog").classList.add("hide");$("bar").style.width="0";$("doneview").classList.add("hide");$("formview").classList.remove("hide");pick(null)};
+</script></body></html>

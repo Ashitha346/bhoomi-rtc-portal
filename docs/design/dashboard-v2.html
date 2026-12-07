@@ -1,0 +1,165 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terra dashboard preview</title>
+<style>
+:root{--b900:#063B00;--b700:#266210;--b500:#90B800;--b300:#E1E100;--surface:#F2F6E0;--line:#D3DDB8;--muted:#4E6B45;--red:#B42318}
+*{box-sizing:border-box}html,body{margin:0}
+body{font-family:"Noto Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--surface);color:var(--b900);font-size:14px}
+button{font-family:inherit;cursor:pointer}
+.nav{background:#fff;border-bottom:1px solid var(--line)}
+.nav-in{max-width:1240px;margin:0 auto;padding:0 32px;height:68px;display:flex;align-items:center;gap:40px}
+.nav img{height:44px;width:auto;display:block}
+.links{display:flex;gap:28px;height:100%}
+.links a{display:flex;align-items:center;height:100%;font-weight:500;color:var(--muted);border-bottom:3px solid transparent;padding-top:3px}
+.links a.on{color:var(--b900);border-bottom-color:var(--b500)}
+.right{margin-left:auto;display:flex;align-items:center;gap:20px}
+.user{text-align:right;line-height:1.3}.user b{font-weight:600}.user span{display:block;font-size:12px;color:var(--muted)}
+.ghost{border:1px solid var(--line);background:#fff;border-radius:6px;padding:8px 14px;font-weight:500;font-size:13px;color:var(--b900)}
+.ghost:hover{border-color:var(--b500)}
+main{max-width:1240px;margin:0 auto;padding:28px 32px 48px}
+.top{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px}
+h1{margin:0;font-size:26px;font-weight:600}.date{color:var(--muted);margin-top:4px}
+.primary{background:var(--b700);color:#fff;border:0;border-radius:6px;padding:11px 18px;font-weight:600;font-size:14px;display:flex;gap:8px;align-items:center}
+.primary:hover{background:var(--b900)}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:16px}
+.kpi{padding:18px 20px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;transition:border-color .15s}
+.kpi:hover{border-color:var(--b500)}.kpi.sel{border-color:var(--b700);box-shadow:0 0 0 1px var(--b700)}
+.kpi .l{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.kpi .row{display:flex;justify-content:space-between;align-items:flex-end;margin-top:8px}
+.kpi .n{font-size:36px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.kpi .c{font-size:12.5px;color:var(--muted);margin-top:6px}
+.kpi.warn .n{color:var(--red)}
+.charts{display:grid;grid-template-columns:7fr 5fr;gap:16px;margin-bottom:16px}
+.sec{padding:20px 22px}.sec h2{margin:0;font-size:16px;font-weight:600}.sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+.bars{display:flex;align-items:flex-end;gap:10px;height:150px;margin-top:18px;padding-bottom:22px;position:relative;border-bottom:1px solid var(--line)}
+.bars .b{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;position:relative}
+.bars .b i{display:block;width:100%;max-width:26px;background:var(--b500);border-radius:3px 3px 0 0;min-height:2px}
+.bars .b.today i{background:var(--b700)}
+.bars .b span{position:absolute;bottom:-20px;font-size:11px;color:var(--muted)}
+.bars .b em{font-style:normal;font-size:11px;font-weight:600;margin-bottom:3px;color:var(--b900)}
+.donutwrap{display:flex;align-items:center;gap:24px;margin-top:14px}
+.legend div{display:flex;align-items:center;gap:8px;margin:7px 0;color:#2E4A27;white-space:nowrap}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}.legend b{margin-left:auto;padding-left:18px;font-variant-numeric:tabular-nums}
+.tools{display:flex;gap:12px;align-items:center;margin:16px 0 14px;flex-wrap:wrap}
+.search{position:relative;flex:1;min-width:220px}.search input{width:100%;height:38px;border:1px solid var(--line);border-radius:6px;padding:0 12px 0 36px;font:inherit;font-size:13.5px;color:var(--b900);outline:none}
+.search input:focus{border-color:var(--b700);box-shadow:0 0 0 2px var(--b500)}.search svg{position:absolute;left:11px;top:10px;color:var(--muted)}
+.chips{display:flex;gap:8px}.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 14px;font-size:13px;font-weight:500;color:var(--b900)}
+.chip:hover{border-color:var(--b500)}.chip.on{background:var(--b700);border-color:var(--b700);color:#fff}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:0 10px 10px 0;cursor:pointer;user-select:none;white-space:nowrap}
+th:hover{color:var(--b900)}th .ar{opacity:.5;margin-left:3px}
+td{padding:13px 10px 13px 0;border-top:1px solid var(--line);font-size:13px;vertical-align:middle}
+tbody tr{cursor:pointer}tbody tr:hover td{background:#F8FAEF}
+.fn{font-weight:500}.id{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace}
+.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-size:12px;font-weight:600;white-space:nowrap}
+.v{background:#E3F1D6;color:#1E5410}.f{background:#FBE4E1;color:#8E1B10}.a{background:#EDE6F7;color:#4B2E83}.p{background:#FFF3CD;color:#7A5200}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:var(--muted);font-size:13px}
+.pager div{display:flex;gap:8px}.pager button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 12px;font-size:13px;color:var(--b900)}
+.pager button:disabled{opacity:.4;cursor:default}
+.empty{text-align:center;padding:36px 0;color:var(--muted)}
+.ov{position:fixed;inset:0;background:rgba(6,59,0,.25);display:none;z-index:5}.ov.on{display:block}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:440px;max-width:100%;background:#fff;border-left:1px solid var(--line);z-index:6;transform:translateX(100%);transition:transform .2s;display:flex;flex-direction:column}
+.drawer.on{transform:none}
+.dh{padding:22px 24px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px}
+.dh h3{margin:0 0 8px;font-size:15px;font-weight:600;word-break:break-all}
+.x{border:0;background:none;font-size:22px;line-height:1;color:var(--muted);height:28px}
+.db{padding:22px 24px;overflow:auto;flex:1}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px;margin-bottom:24px}
+.grid .k{font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600}.grid .vv{margin-top:3px;font-size:13.5px}
+.tl{list-style:none;margin:10px 0 0;padding:0}.tl li{position:relative;padding:0 0 18px 26px;font-size:13px}
+.tl li:before{content:"";position:absolute;left:5px;top:4px;width:10px;height:10px;border-radius:50%;background:var(--b700)}
+.tl li:after{content:"";position:absolute;left:9px;top:16px;bottom:-2px;width:2px;background:var(--line)}.tl li:last-child:after{display:none}
+.tl li.todo:before{background:#fff;border:2px solid var(--line)}.tl li.bad:before{background:#D9645A}
+.tl small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.note{background:#FBE4E1;color:#8E1B10;border-radius:6px;padding:12px 14px;font-size:13px;margin-bottom:22px}
+.df{padding:16px 24px;border-top:1px solid var(--line);display:flex;gap:10px}
+.foot{text-align:center;color:var(--muted);font-size:12px;margin-top:22px}
+</style></head><body>
+<div class="nav"><div class="nav-in">
+<img src="file:///mnt/user-data/outputs/terra-brand/terra-logo.svg" alt="Terra">
+<nav class="links"><a>Upload</a><a class="on">Dashboard</a><a>History</a></nav>
+<div class="right"><span style="font-weight:600">ಕನ್ನಡ</span><div class="user"><b>Test Uploader</b><span>Document uploader</span></div><button class="ghost">Sign out</button></div>
+</div></div>
+<main>
+<div class="top"><div><h1>Good morning, Test Uploader</h1><div class="date">Sunday, 6 December 2026</div></div>
+<button class="primary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Upload new document</button></div>
+<div class="kpis" id="kpis"></div>
+<div class="charts">
+<div class="card sec"><h2>Uploads per day</h2><div class="sub">Last 14 days</div><div class="bars" id="bars"></div></div>
+<div class="card sec"><h2>Document status</h2><div class="sub">All uploads</div><div class="donutwrap"><svg id="donut" width="150" height="150" viewBox="0 0 150 150"></svg><div class="legend" id="legend"></div></div></div>
+</div>
+<div class="card sec"><div style="display:flex;justify-content:space-between;align-items:baseline"><h2>My documents</h2><span class="sub" id="count"></span></div>
+<div class="tools"><div class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="q" placeholder="Search by file name or document ID"></div>
+<div class="chips" id="chips"></div></div>
+<table><thead><tr id="thead"></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty" style="display:none">No documents match your search or filter.</div>
+<div class="pager"><span id="info"></span><div><button id="prev">Previous</button><button id="next">Next</button></div></div></div>
+<div class="foot">Design preview with sample data</div>
+</main>
+<div class="ov" id="ov"></div>
+<aside class="drawer" id="drawer"></aside>
+<script>
+const NOW=new Date(2026,11,6,9,30);
+const D=(m,d,h,mi)=>new Date(2026,m,d,h,mi);
+const DATA=[
+["1c5b452c","RTC_v2_Sample_07_Doddakere_12-6.pdf",D(11,5,16,31),7.0,"FAILED","The page could not be read. Please upload a clearer scan."],
+["606b148b","RTC_v2_Sample_04_Chikkanahalli_55-2.pdf",D(11,5,11,2),6.9,"VERIFIED"],
+["03ce4cd6","RTC_v2_Sample_03_Mugur_203-7.pdf",D(11,4,15,20),6.8,"VERIFIED"],
+["7d21a9e0","RTC_v2_Sample_05_Hanagodu_141-4.pdf",D(11,3,17,10),6.9,"AWAITING"],
+["b94f06c3","RTC_v2_Sample_02_Bettadapura_86-3.pdf",D(11,3,10,15),6.7,"AWAITING"],
+["e3a07d15","RTC_v2_Sample_10_Gummanahalli_260-9.pdf",D(11,2,14,40),7.1,"PROCESSING"],
+["4f8c1b72","RTC_v2_Sample_08_Mallapura_174-2.pdf",D(11,1,12,5),6.8,"VERIFIED"],
+["a6d03e94","RTC_v2_Sample_06_KollegalHosur_319-1.pdf",D(10,28,16,12),7.0,"VERIFIED"],
+["2b7e5fa8","RTC_v2_Sample_09_Hirekodige_98-5.pdf",D(10,28,9,50),6.9,"AWAITING"],
+["69fe4969","RTC_v2_Sample_01_Kenchanahalli_27-1.pdf",D(10,26,18,1),6.8,"FAILED","The page could not be read. Please upload a clearer scan."],
+["03ce4cd7","RTC_v2_Sample_03_Mugur_203-7.pdf",D(10,25,14,17),6.8,"VERIFIED"],
+["a0de0e76","RTC_v2_Sample_01_Kenchanahalli_27-1.pdf",D(10,24,20,42),6.8,"VERIFIED"]
+].map(a=>({id:a[0],name:a[1],at:a[2],kb:a[3],st:a[4],why:a[5]}));
+const LBL={VERIFIED:["Verified","v"],AWAITING:["Awaiting verification","a"],PROCESSING:["OCR processing","p"],FAILED:["Failed","f"]};
+const GROUP={all:()=>true,VERIFIED:x=>x.st=="VERIFIED",PROG:x=>x.st=="AWAITING"||x.st=="PROCESSING",ATT:x=>x.st=="FAILED"};
+let filter="all",sort={k:"at",dir:-1},page=0,PS=6,q="";
+const fmt=d=>d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+", "+d.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}).toLowerCase();
+const cnt=f=>DATA.filter(GROUP[f]).length;
+function spark(vals,col){const w=84,h=34,m=Math.max(...vals,1);const pts=vals.map((v,i)=>[i*(w/(vals.length-1)),h-3-(v/m)*(h-8)]);
+return `<svg width="${w}" height="${h}"><polyline fill="none" stroke="${col}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts.map(p=>p.join(",")).join(" ")}"/></svg>`}
+const days=[...Array(14)].map((_,i)=>{const d=new Date(2026,11,6-13+i);return {d,n:DATA.filter(x=>x.at.toDateString()==d.toDateString()).length}});
+function kpis(){const defs=[["all","Total uploaded",DATA.length,"All time","#266210"],["VERIFIED","Verified",cnt("VERIFIED"),"Reviewed and approved","#266210"],["PROG","In progress",cnt("PROG"),"Processing or awaiting verification","#7A9600"],["ATT","Needs attention",cnt("ATT"),"Failed or re-upload required","#B42318"]];
+document.getElementById("kpis").innerHTML=defs.map(d=>`<button class="card kpi ${d[0]=="ATT"&&d[2]?"warn":""} ${filter==d[0]?"sel":""}" data-f="${d[0]}"><div class="l">${d[1]}</div><div class="row"><div class="n">${d[2]}</div>${spark(days.map((x,i)=>d[0]=="all"?x.n:DATA.filter(GROUP[d[0]]).filter(y=>y.at.toDateString()==x.d.toDateString()).length),d[4])}</div><div class="c">${d[3]}</div></button>`).join("");
+document.querySelectorAll(".kpi").forEach(b=>b.onclick=()=>{filter=b.dataset.f;page=0;render();document.getElementById("q").scrollIntoView({behavior:"smooth",block:"center"})})}
+function charts(){const m=Math.max(...days.map(x=>x.n),1);document.getElementById("bars").innerHTML=days.map((x,i)=>`<div class="b ${i==13?"today":""}">${x.n?`<em>${x.n}</em>`:""}<i style="height:${x.n?(x.n/m)*100:0}%"></i><span>${x.d.getDate()}</span></div>`).join("");
+const seg=[["Verified",cnt("VERIFIED"),"#266210"],["Awaiting verification",DATA.filter(x=>x.st=="AWAITING").length,"#90B800"],["OCR processing",DATA.filter(x=>x.st=="PROCESSING").length,"#E1E100"],["Failed",cnt("ATT"),"#D9645A"]];
+const T=DATA.length,r=56,C=2*Math.PI*r;let off=0,s=`<circle cx="75" cy="75" r="${r}" fill="none" stroke="#EEF2DD" stroke-width="18"/>`;
+seg.forEach(x=>{if(!x[1])return;const l=(x[1]/T)*C;s+=`<circle cx="75" cy="75" r="${r}" fill="none" stroke="${x[2]}" stroke-width="18" stroke-dasharray="${l-2} ${C-l+2}" stroke-dashoffset="${-off}" transform="rotate(-90 75 75)"/>`;off+=l});
+s+=`<text x="75" y="73" text-anchor="middle" font-size="26" font-weight="600" fill="#063B00">${T}</text><text x="75" y="91" text-anchor="middle" font-size="11" fill="#4E6B45">documents</text>`;
+document.getElementById("donut").innerHTML=s;
+document.getElementById("legend").innerHTML=seg.map(x=>`<div><i style="background:${x[2]}"></i>${x[0]}<b>${x[1]}</b></div>`).join("")}
+const COLS=[["name","Document"],["at","Uploaded"],["kb","Size"],["st","Status"]];
+function table(){document.getElementById("chips").innerHTML=[["all","All"],["VERIFIED","Verified"],["PROG","In progress"],["ATT","Needs attention"]].map(c=>`<button class="chip ${filter==c[0]?"on":""}" data-f="${c[0]}">${c[1]} ${cnt(c[0])}</button>`).join("");
+document.querySelectorAll(".chip").forEach(b=>b.onclick=()=>{filter=b.dataset.f;page=0;render()});
+document.getElementById("thead").innerHTML=COLS.map(c=>`<th data-k="${c[0]}">${c[1]}<span class="ar">${sort.k==c[0]?(sort.dir>0?"↑":"↓"):"↕"}</span></th>`).join("");
+document.querySelectorAll("th").forEach(h=>h.onclick=()=>{sort={k:h.dataset.k,dir:sort.k==h.dataset.k?-sort.dir:1};page=0;render()});
+let L=DATA.filter(GROUP[filter]).filter(x=>(x.name+x.id).toLowerCase().includes(q.toLowerCase()));
+L.sort((a,b)=>(a[sort.k]>b[sort.k]?1:a[sort.k]<b[sort.k]?-1:0)*sort.dir);
+const pages=Math.max(1,Math.ceil(L.length/PS));page=Math.min(page,pages-1);const S=L.slice(page*PS,page*PS+PS);
+document.getElementById("rows").innerHTML=S.map(x=>`<tr data-id="${x.id}"><td><div class="fn">${x.name}</div><div class="id">${x.id}</div></td><td>${fmt(x.at)}</td><td>${x.kb.toFixed(1)} KB</td><td><span class="badge ${LBL[x.st][1]}">${LBL[x.st][0]}</span></td></tr>`).join("");
+document.getElementById("empty").style.display=L.length?"none":"block";
+document.getElementById("count").textContent=L.length+" of "+DATA.length+" documents";
+document.getElementById("info").textContent=L.length?`Showing ${page*PS+1} to ${Math.min(L.length,page*PS+PS)} of ${L.length}`:"";
+document.getElementById("prev").disabled=page==0;document.getElementById("next").disabled=page>=pages-1;
+document.querySelectorAll("#rows tr").forEach(r=>r.onclick=()=>open(r.dataset.id))}
+function open(id){const x=DATA.find(y=>y.id==id),st=x.st;
+const step=(t,s,c)=>`<li class="${c||""}">${t}<small>${s}</small></li>`;
+let tl=step("Uploaded",fmt(x.at));
+if(st=="FAILED")tl+=step("OCR processing failed",fmt(new Date(x.at.getTime()+3*60000)),"bad");
+else{tl+=step(st=="PROCESSING"?"OCR processing…":"OCR completed",st=="PROCESSING"?"In progress":fmt(new Date(x.at.getTime()+3*60000)),st=="PROCESSING"?"todo":"");
+tl+=step("Awaiting verification",st=="PROCESSING"?"Not started":fmt(new Date(x.at.getTime()+4*60000)),st=="PROCESSING"?"todo":"");
+tl+=step("Verified",st=="VERIFIED"?fmt(new Date(x.at.getTime()+3600000)):"Not yet verified",st=="VERIFIED"?"":"todo")}
+document.getElementById("drawer").innerHTML=`<div class="dh"><div><h3>${x.name}</h3><span class="badge ${LBL[st][1]}">${LBL[st][0]}</span></div><button class="x" id="cl">×</button></div>
+<div class="db">${x.why?`<div class="note">${x.why}</div>`:""}<div class="grid"><div><div class="k">Document ID</div><div class="vv id" style="font-size:13px">${x.id}…</div></div><div><div class="k">Type</div><div class="vv">RTC / Pahani</div></div><div><div class="k">Uploaded</div><div class="vv">${fmt(x.at)}</div></div><div><div class="k">File size</div><div class="vv">${x.kb.toFixed(1)} KB</div></div></div>
+<div class="k" style="font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:600">Progress</div><ul class="tl">${tl}</ul></div>
+<div class="df">${st=="FAILED"?'<button class="primary" style="flex:1;justify-content:center">Upload again</button>':''}<button class="ghost" style="flex:1">Download original</button></div>`;
+document.getElementById("drawer").classList.add("on");document.getElementById("ov").classList.add("on");
+const close=()=>{document.getElementById("drawer").classList.remove("on");document.getElementById("ov").classList.remove("on")};
+document.getElementById("cl").onclick=close;document.getElementById("ov").onclick=close}
+function render(){kpis();charts();table()}
+document.getElementById("q").oninput=e=>{q=e.target.value;page=0;table()};
+document.getElementById("prev").onclick=()=>{page--;table()};document.getElementById("next").onclick=()=>{page++;table()};
+render();
+</script></body></html>

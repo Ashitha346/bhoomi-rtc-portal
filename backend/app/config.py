@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     MAX_IMAGE_WIDTH: int = 10000
     MAX_IMAGE_HEIGHT: int = 10000
 
+    # Display & Analytics Timezone
+    APP_TIMEZONE: str = "Asia/Kolkata"
+
     model_config = {
         "env_file": str(ENV_FILE) if ENV_FILE.exists() else None,
         "env_file_encoding": "utf-8",

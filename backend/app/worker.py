@@ -169,6 +169,7 @@ def recover_pending_and_stale_jobs(
             job.error_message = "OCR job exceeded max attempts after worker interruption."
             if doc:
                 doc.processing_status = ProcessingStatus.PROCESSING_FAILED
+                doc.verification_status = VerificationStatus.FAILED
             failed_stale += 1
             logger.error(
                 "Marked stale job %s (document=%s) as FAILED after %s attempts.",
@@ -708,6 +709,7 @@ def process_single_job(db: Session, job: ProcessingJob) -> bool:
         job.status = JobStatus.FAILED
         job.error_message = str(exc)
         doc.processing_status = ProcessingStatus.PROCESSING_FAILED
+        doc.verification_status = VerificationStatus.FAILED
         db.commit()
 
         log_audit(

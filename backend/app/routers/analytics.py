@@ -4,59 +4,88 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, or_
 
+from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models.employee import Employee
 from backend.app.models.document import Document, ProcessingStatus, VerificationStatus
 from backend.app.models.document_field import DocumentField
 from backend.app.models.verification_history import VerificationHistory
 from backend.app.schemas.document import (
+    DailyUploadCount,
     UploaderAnalyticsResponse,
     VerifierAnalyticsResponse,
     VerifierHistoryResponse,
     VerifierHistoryItem,
 )
 from backend.app.routers.auth import require_uploader, require_verifier
+from backend.app.services.status_service import (
+    get_app_tz,
+    ensure_aware_utc,
+    get_ist_period_starts,
+    resolve_lifecycle_status,
+)
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
+
 
 @router.get("/uploader", response_model=UploaderAnalyticsResponse)
 def get_uploader_analytics(
     current_employee: Employee = Depends(require_uploader),
     db: Session = Depends(get_db),
 ):
-    """Retrieve actual database analytics for the current document uploader.
+    """Retrieve actual database analytics for the current document uploader in IST.
     Strictly restricted to own documents.
     """
     user_id = current_employee.id
-    now = datetime.now(timezone.utc)
-    
-    # Time boundaries
-    today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
-    week_start = today_start - timedelta(days=today_start.weekday())
-    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    tz = get_app_tz()
+    today_start, week_start, month_start, today_ist = get_ist_period_starts()
 
-    # Base query for this uploader
-    base_q = db.query(Document).filter(Document.uploaded_by_id == user_id)
+    docs = db.query(Document).filter(Document.uploaded_by_id == user_id).all()
 
-    total_uploaded = base_q.count()
-    uploaded_today = base_q.filter(Document.uploaded_at >= today_start).count()
-    uploaded_this_week = base_q.filter(Document.uploaded_at >= week_start).count()
-    uploaded_this_month = base_q.filter(Document.uploaded_at >= month_start).count()
-
-    # Aggregate status counts from DB
-    status_rows = (
-        db.query(Document.processing_status, func.count(Document.id))
-        .filter(Document.uploaded_by_id == user_id)
-        .group_by(Document.processing_status)
-        .all()
-    )
+    total_uploaded = len(docs)
+    uploaded_today = 0
+    uploaded_this_week = 0
+    uploaded_this_month = 0
 
     status_counts = {s.value: 0 for s in ProcessingStatus}
-    for st, count in status_rows:
-        val = st.value if hasattr(st, "value") else str(st)
-        status_counts[val] = count
+    group_counts = {"all": total_uploaded, "verified": 0, "in_progress": 0, "attention": 0}
+    badge_counts = {
+        "VERIFIED": 0,
+        "AWAITING_VERIFICATION": 0,
+        "OCR_PROCESSING": 0,
+        "FAILED": 0,
+    }
 
-    # Categorized metrics
+    # Build 14-day zero-filled map in IST
+    start_date_14 = today_ist - timedelta(days=13)
+    day_counts_map = {
+        (start_date_14 + timedelta(days=i)): 0
+        for i in range(14)
+    }
+
+    for doc in docs:
+        up_utc = ensure_aware_utc(doc.uploaded_at)
+        if up_utc is not None:
+            if up_utc >= today_start:
+                uploaded_today += 1
+            if up_utc >= week_start:
+                uploaded_this_week += 1
+            if up_utc >= month_start:
+                uploaded_this_month += 1
+            up_ist_date = up_utc.astimezone(tz).date()
+            if up_ist_date in day_counts_map:
+                day_counts_map[up_ist_date] += 1
+
+        proc_val = doc.processing_status.value if hasattr(doc.processing_status, "value") else str(doc.processing_status)
+        status_counts[proc_val] = status_counts.get(proc_val, 0) + 1
+
+        resolved = resolve_lifecycle_status(doc)
+        grp = resolved["status_group"]
+        badge = resolved["badge_status"]
+        group_counts[grp] = group_counts.get(grp, 0) + 1
+        badge_counts[badge] = badge_counts.get(badge, 0) + 1
+
+    # Legacy categorized metrics preserved for backwards compatibility
     successfully_processed = (
         status_counts.get("EXTRACTION_COMPLETED", 0)
         + status_counts.get("PENDING_VERIFICATION", 0)
@@ -76,6 +105,19 @@ def get_uploader_analytics(
         + status_counts.get("REUPLOAD_REQUIRED", 0)
     )
 
+    daily_uploads = []
+    for i in range(14):
+        d = start_date_14 + timedelta(days=i)
+        daily_uploads.append(
+            DailyUploadCount(
+                date=d.isoformat(),
+                day=d.day,
+                label=d.strftime("%d %b"),
+                count=day_counts_map[d],
+                is_today=(d == today_ist),
+            )
+        )
+
     return UploaderAnalyticsResponse(
         total_uploaded=total_uploaded,
         uploaded_today=uploaded_today,
@@ -86,6 +128,10 @@ def get_uploader_analytics(
         pending_ocr=pending_ocr,
         failed_uploads=failed_uploads,
         status_counts=status_counts,
+        group_counts=group_counts,
+        badge_counts=badge_counts,
+        daily_uploads=daily_uploads,
+        timezone=settings.APP_TIMEZONE,
     )
 
 @router.get("/verifier", response_model=VerifierAnalyticsResponse)
