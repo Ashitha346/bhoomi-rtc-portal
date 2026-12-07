@@ -17,6 +17,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     localStorage.setItem("bhoomi_lang", language);
+    document.documentElement.lang = language === "ka" ? "kn" : "en";
   }, [language]);
 
   const toggleLanguage = () => {

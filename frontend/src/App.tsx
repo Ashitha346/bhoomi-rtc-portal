@@ -1,7 +1,7 @@
 import React from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
-import { LanguageProvider } from "./i18n/LanguageContext";
+import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 import { Header } from "./components/Header";
 import { LoginPage } from "./pages/LoginPage";
 import { UploaderDashboard } from "./pages/UploaderDashboard";
@@ -13,11 +13,12 @@ const ProtectedRoute: React.FC<{
   children: React.ReactNode;
 }> = ({ allowedRole, children }) => {
   const { employee, isLoading } = useAuth();
+  const { t } = useLanguage();
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-bhoomi-bg text-bhoomi-dark font-medium text-sm">
-        Authenticating government session...
+      <div className="min-h-screen flex items-center justify-center bg-terra-bg text-terra-text font-medium text-sm">
+        {t.authenticatingSession}
       </div>
     );
   }
@@ -53,9 +54,12 @@ const RootRedirect: React.FC = () => {
 };
 
 export const AppContent: React.FC = () => {
+  const location = useLocation();
+  const isLoginPage = location.pathname === "/login";
+
   return (
-    <div className="min-h-screen bg-bhoomi-bg text-gray-900 flex flex-col font-sans">
-      <Header />
+    <div className="min-h-screen bg-terra-bg text-terra-text flex flex-col font-sans">
+      {!isLoginPage && <Header />}
       <main className="flex-1">
         <Routes>
           <Route path="/" element={<RootRedirect />} />

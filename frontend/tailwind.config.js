@@ -7,6 +7,25 @@ export default {
   theme: {
     extend: {
       colors: {
+        brand: {
+          900: "var(--brand-900)",
+          700: "var(--brand-700)",
+          500: "var(--brand-500)",
+          300: "var(--brand-300)",
+          surface: "var(--brand-surface)",
+          border: "var(--brand-border)",
+          muted: "var(--brand-muted)",
+        },
+        terra: {
+          bg: "var(--terra-bg)",
+          primary: "var(--terra-primary)",
+          "primary-hover": "var(--terra-primary-hover)",
+          supporting: "var(--terra-supporting)",
+          surface: "var(--terra-surface)",
+          border: "var(--terra-border)",
+          text: "var(--terra-text)",
+          muted: "var(--terra-muted)",
+        },
         bhoomi: {
           bg: "#E7F0DC",
           primary: "#597445",
@@ -18,7 +37,8 @@ export default {
         }
       },
       fontFamily: {
-        kannada: ["'Nirmala UI'", "'Tunga'", "'Noto Sans Kannada'", "sans-serif"],
+        sans: ["'Noto Sans'", "'Noto Sans Kannada'", "'Nirmala UI'", "sans-serif"],
+        kannada: ["'Noto Sans Kannada'", "'Nirmala UI'", "'Tunga'", "sans-serif"],
       }
     },
   },
