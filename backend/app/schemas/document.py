@@ -110,26 +110,45 @@ class UploaderAnalyticsResponse(BaseModel):
     timezone: str
 
 
+class VerifierAwaitingItem(BaseModel):
+    id: str
+    document_type: str
+    original_filename: str
+    uploaded_at: datetime
+    uploaded_by_employee_id: Optional[str] = None
+    fields_to_check: int = 0
+    overall_confidence: Optional[float] = None
+    claimed_by_me: bool = False
+
+
 class VerifierAnalyticsResponse(BaseModel):
     total_assigned: int
+    assigned_to_me: int
     pending_verification: int
     verified_documents: int
+    verified: int
     documents_requiring_correction: int
+    needs_correction: int
     processed_today: int
     average_verification_time_seconds: Optional[float] = None
     average_verification_time_formatted: Optional[str] = None
+    verified_per_day: List[DailyUploadCount] = []
+    status_breakdown: Dict[str, int] = {}
+    awaiting_review: List[VerifierAwaitingItem] = []
+    timezone: str = "Asia/Kolkata"
 
 
 class VerifierHistoryItem(BaseModel):
     document_id: str
+    document_type: str
     original_filename: str
     upload_date: datetime
+    completed_date: Optional[datetime] = None
     verification_date: Optional[datetime] = None
     verification_status: str
     processing_status: str
-    assigned_verifier_id: Optional[str] = None
-    assigned_verifier_name: Optional[str] = None
-    uploader_name: Optional[str] = None
+    history_status: str
+    uploader_employee_id: Optional[str] = None
 
 
 class VerifierHistoryResponse(BaseModel):
@@ -137,3 +156,4 @@ class VerifierHistoryResponse(BaseModel):
     items: List[VerifierHistoryItem]
     page: int
     page_size: int
+    uploader_options: List[str] = []

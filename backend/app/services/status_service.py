@@ -180,7 +180,7 @@ def get_verified_timestamp(db: Session, doc: Document) -> Optional[datetime]:
         db.query(VerificationHistory)
         .filter(
             VerificationHistory.document_id == doc.id,
-            VerificationHistory.action.in_(["VERIFIED", "SUBMITTED", "SUBMIT_VERIFICATION"]),
+            VerificationHistory.action.in_(["VERIFY", "VERIFIED", "SUBMITTED", "SUBMIT_VERIFICATION"]),
         )
         .order_by(desc(VerificationHistory.created_at))
         .first()
@@ -190,11 +190,38 @@ def get_verified_timestamp(db: Session, doc: Document) -> Optional[datetime]:
     return ensure_aware_utc(doc.updated_at)
 
 
+CLEARER_SCAN_REASON_KA = {
+    "Blurry or unreadable": "ಅಸ್ಪಷ್ಟವಾಗಿದೆ ಅಥವಾ ಓದಲು ಸಾಧ್ಯವಿಲ್ಲ",
+    "Page cut off": "ಪುಟವು ಕತ್ತರಿಸಲ್ಪಟ್ಟಿದೆ",
+    "Wrong document type": "ತಪ್ಪು ದಾಖಲೆ ಪ್ರಕಾರ",
+    "Other": "ಇತರೆ",
+}
+
+
 def get_latest_failure_reason(db: Session, doc: Document) -> Optional[Dict[str, str]]:
     """Return friendly failure message dict {en, ka} for failed documents only."""
     resolved = resolve_lifecycle_status(doc)
     if resolved["status_group"] != "attention":
         return None
+
+    if resolved["lifecycle_status"] == ProcessingStatus.REUPLOAD_REQUIRED.value:
+        clearer_hist = (
+            db.query(VerificationHistory)
+            .filter(
+                VerificationHistory.document_id == doc.id,
+                VerificationHistory.action == "REQUEST_CLEARER_SCAN",
+            )
+            .order_by(desc(VerificationHistory.created_at))
+            .first()
+        )
+        if clearer_hist:
+            reason_text = (clearer_hist.field_key or clearer_hist.remarks or "").strip()
+            if reason_text:
+                ka_reason = CLEARER_SCAN_REASON_KA.get(reason_text, reason_text)
+                return {
+                    "en": f"A clearer scan is needed: {reason_text}",
+                    "ka": f"ಹೆಚ್ಚು ಸ್ಪಷ್ಟವಾದ ಸ್ಕ್ಯಾನ್ ಅಗತ್ಯವಿದೆ: {ka_reason}",
+                }
 
     latest_job = (
         db.query(ProcessingJob)

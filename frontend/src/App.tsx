@@ -7,7 +7,9 @@ import { LoginPage } from "./pages/LoginPage";
 import { UploaderUploadPage } from "./pages/UploaderUploadPage";
 import { UploaderDashboardPage } from "./pages/UploaderDashboardPage";
 import { UploaderHistoryPage } from "./pages/UploaderHistoryPage";
-import { VerifierDashboard } from "./pages/VerifierDashboard";
+import { VerifierQueuePage } from "./pages/VerifierQueuePage";
+import { VerifierDashboardPage } from "./pages/VerifierDashboardPage";
+import { VerifierHistoryPage } from "./pages/VerifierHistoryPage";
 import { VerificationWorkspace } from "./pages/VerificationWorkspace";
 
 const ProtectedRoute: React.FC<{
@@ -19,7 +21,7 @@ const ProtectedRoute: React.FC<{
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-terra-bg text-terra-text font-medium text-sm">
+      <div className="min-h-screen flex items-center justify-center bg-brand-surface text-brand-900 font-medium text-sm">
         {t.authenticatingSession}
       </div>
     );
@@ -31,7 +33,7 @@ const ProtectedRoute: React.FC<{
 
   if (employee.role !== allowedRole) {
     // Redirect to the appropriate landing page for their role
-    return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier"} replace />;
+    return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier/documents"} replace />;
   }
 
   return <>{children}</>;
@@ -42,7 +44,7 @@ const RootRedirect: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-terra-bg text-terra-text font-medium text-sm">
+      <div className="min-h-screen flex items-center justify-center bg-brand-surface text-brand-900 font-medium text-sm">
         Loading...
       </div>
     );
@@ -52,21 +54,23 @@ const RootRedirect: React.FC = () => {
     return <Navigate to="/login" replace />;
   }
 
-  return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier"} replace />;
+  return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier/documents"} replace />;
 };
 
 export const AppContent: React.FC = () => {
   const location = useLocation();
   const isLoginPage = location.pathname === "/login";
-  const isUploaderRoute = location.pathname.startsWith("/uploader");
+  const isWorkspacePage = location.pathname.startsWith("/verifier/workspace");
+  const isTerraShellRoute =
+    location.pathname.startsWith("/uploader") || location.pathname.startsWith("/verifier");
 
   return (
     <div
       className={`min-h-screen flex flex-col font-sans ${
-        isUploaderRoute ? "bg-brand-surface text-brand-900" : "bg-terra-bg text-terra-text"
+        isTerraShellRoute ? "bg-brand-surface text-brand-900" : "bg-terra-bg text-terra-text"
       }`}
     >
-      {!isLoginPage && <Header />}
+      {!isLoginPage && !isWorkspacePage && <Header />}
       <main className="flex-1">
         <Routes>
           <Route path="/" element={<RootRedirect />} />
@@ -101,9 +105,29 @@ export const AppContent: React.FC = () => {
           />
           <Route
             path="/verifier"
+            element={<Navigate to="/verifier/documents" replace />}
+          />
+          <Route
+            path="/verifier/documents"
             element={
               <ProtectedRoute allowedRole="VERIFIER">
-                <VerifierDashboard />
+                <VerifierQueuePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/verifier/dashboard"
+            element={
+              <ProtectedRoute allowedRole="VERIFIER">
+                <VerifierDashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/verifier/history"
+            element={
+              <ProtectedRoute allowedRole="VERIFIER">
+                <VerifierHistoryPage />
               </ProtectedRoute>
             }
           />

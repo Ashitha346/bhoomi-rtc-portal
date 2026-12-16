@@ -71,4 +71,5 @@ class Document(Base):
         Index("ix_documents_status_composite", "processing_status", "verification_status"),
         Index("ix_documents_uploader_type_date", "uploaded_by_id", "document_type", "uploaded_at"),
         Index("ix_documents_uploader_status_date", "uploaded_by_id", "processing_status", "uploaded_at"),
+        Index("ix_documents_verifier_status", "assigned_verifier_id", "processing_status"),
     )

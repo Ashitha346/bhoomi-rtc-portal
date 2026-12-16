@@ -22,4 +22,5 @@ class VerificationHistory(Base):
 
     __table_args__ = (
         Index("ix_verif_hist_doc_date", "document_id", "created_at"),
+        Index("ix_verif_hist_verifier_date", "verifier_id", "created_at"),
     )

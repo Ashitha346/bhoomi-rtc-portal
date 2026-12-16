@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from typing import List, Optional
 import pymupdf
 
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Response, Request, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, or_
 
 from backend.app.database import get_db
 from backend.app.models.employee import Employee, EmployeeRole
@@ -32,6 +32,7 @@ from backend.app.schemas.verification import (
     DocumentFieldDetail,
     VerificationSaveRequest,
     VerificationReturnRequest,
+    VerificationClearerScanRequest,
 )
 from backend.app.routers.auth import require_verifier
 from backend.app.services.audit_service import log_audit
@@ -50,28 +51,64 @@ MANDATORY_FIELD_KEYS = {
 
 @router.get("/queue", response_model=VerificationQueueResponse)
 def get_verification_queue(
+    q: Optional[str] = Query(None),
+    document_type: Optional[str] = Query(None),
+    uploaded_by: Optional[str] = Query(None),
+    claim_group: str = Query("all"),
+    sort_by: str = Query("uploaded_at"),
+    sort_dir: str = Query("desc"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     current_employee: Employee = Depends(require_verifier),
     db: Session = Depends(get_db),
 ):
-    """Retrieve queue of documents awaiting or under verification.
-    Restricted strictly to employees with VERIFIER role.
+    """Retrieve queue of documents awaiting or under verification for this verifier.
+    Excludes failed documents and documents claimed by other verifiers.
     """
-    docs = (
+    base_docs = (
         db.query(Document)
         .filter(
             Document.processing_status.in_([
                 ProcessingStatus.PENDING_VERIFICATION,
                 ProcessingStatus.UNDER_VERIFICATION,
                 ProcessingStatus.EXTRACTION_COMPLETED,
-            ])
+            ]),
+            or_(
+                Document.assigned_verifier_id.is_(None),
+                Document.assigned_verifier_id == current_employee.id,
+            ),
         )
-        .order_by(desc(Document.uploaded_at))
         .all()
     )
 
+    uploader_options = sorted({
+        d.uploaded_by.employee_id
+        for d in base_docs
+        if d.uploaded_by and d.uploaded_by.employee_id
+    })
+
+    q_clean = q.strip().lower() if q else None
+    type_clean = document_type.strip().upper() if document_type and document_type.strip().lower() != "all" else None
+    up_clean = uploaded_by.strip() if uploaded_by and uploaded_by.strip().lower() != "all" else None
+    claim_clean = claim_group.strip().lower() if claim_group else "all"
+
     items: List[VerificationQueueItem] = []
-    for d in docs:
-        # Count fields requiring human review
+    for d in base_docs:
+        claimed_by_me = d.assigned_verifier_id == current_employee.id
+        if claim_clean == "mine" and not claimed_by_me:
+            continue
+        if claim_clean == "available" and claimed_by_me:
+            continue
+        if type_clean and d.document_type.upper() != type_clean:
+            continue
+
+        uploader_emp_id = d.uploaded_by.employee_id if d.uploaded_by else None
+        if up_clean and uploader_emp_id != up_clean:
+            continue
+
+        if q_clean and (q_clean not in (d.original_filename or "").lower()) and (q_clean not in str(d.id).lower()):
+            continue
+
         needs_review = (
             db.query(DocumentField)
             .filter(
@@ -81,7 +118,6 @@ def get_verification_queue(
             .count()
         )
 
-        # Average OCR confidence from ocr_results
         ocr_row = db.query(OCRResult).filter(OCRResult.document_id == d.id).first()
         overall_conf = ocr_row.overall_confidence if ocr_row else None
 
@@ -98,15 +134,38 @@ def get_verification_queue(
                 claimed_at=d.claimed_at,
                 assigned_verifier_id=d.assigned_verifier_id,
                 assigned_verifier_name=verifier_name,
+                claimed_by_me=claimed_by_me,
                 processing_status=d.processing_status.value if hasattr(d.processing_status, "value") else str(d.processing_status),
                 verification_status=d.verification_status.value if hasattr(d.verification_status, "value") else str(d.verification_status),
                 uploader_name=uploader_name,
+                uploaded_by_employee_id=uploader_emp_id,
                 overall_confidence=overall_conf,
                 needs_review_count=needs_review,
+                fields_to_check=needs_review,
             )
         )
 
-    return VerificationQueueResponse(total=len(items), items=items)
+    reverse = (sort_dir or "desc").lower() != "asc"
+    if sort_by == "filename":
+        items.sort(key=lambda x: (x.original_filename or "").lower(), reverse=reverse)
+    elif sort_by == "fields_to_check":
+        items.sort(key=lambda x: x.fields_to_check, reverse=reverse)
+    elif sort_by == "confidence":
+        items.sort(key=lambda x: x.overall_confidence if x.overall_confidence is not None else -1.0, reverse=reverse)
+    else:
+        items.sort(key=lambda x: x.uploaded_at, reverse=reverse)
+
+    total = len(items)
+    start = (page - 1) * page_size
+    paged = items[start : start + page_size]
+
+    return VerificationQueueResponse(
+        total=total,
+        items=paged,
+        page=page,
+        page_size=page_size,
+        uploader_options=uploader_options,
+    )
 
 @router.post("/documents/{document_id}/claim")
 def claim_document(
@@ -181,6 +240,18 @@ def get_verification_workspace(
         except Exception:
             page_count = 1
 
+    # Fetch history first so we can detect fields explicitly marked NOT_ON_DOCUMENT
+    history_db = (
+        db.query(VerificationHistory)
+        .filter(VerificationHistory.document_id == doc.id)
+        .order_by(desc(VerificationHistory.created_at))
+        .all()
+    )
+    latest_field_action = {}
+    for h in history_db:
+        if h.field_key and h.field_key not in latest_field_action:
+            latest_field_action[h.field_key] = h.action
+
     # Fetch document fields
     fields_db = db.query(DocumentField).filter(DocumentField.document_id == doc.id).all()
     fields_res = [
@@ -190,6 +261,10 @@ def get_verification_workspace(
             extracted_value=f.extracted_value,
             normalized_value=f.normalized_value,
             corrected_value=f.corrected_value,
+            not_on_document=(
+                latest_field_action.get(f.field_key) == "NOT_ON_DOCUMENT"
+                and f.corrected_value is None
+            ),
             ocr_confidence=f.ocr_confidence or 0.0,
             validation_confidence=f.validation_confidence or 0.0,
             requires_human_review=f.requires_human_review,
@@ -257,13 +332,7 @@ def get_verification_workspace(
                 "match_notes": ag.match_notes,
             }
 
-    # Fetch history
-    history_db = (
-        db.query(VerificationHistory)
-        .filter(VerificationHistory.document_id == doc.id)
-        .order_by(desc(VerificationHistory.created_at))
-        .all()
-    )
+    # Build verification history payload
     history_res = [
         {
             "id": h.id,
@@ -286,6 +355,7 @@ def get_verification_workspace(
         mime_type=doc.mime_type,
         file_size=doc.file_size,
         uploaded_at=doc.uploaded_at,
+        uploaded_by_employee_id=doc.uploaded_by.employee_id if doc.uploaded_by else None,
         claimed_at=doc.claimed_at,
         assigned_verifier_id=doc.assigned_verifier_id,
         assigned_verifier_name=doc.assigned_verifier.full_name if doc.assigned_verifier else None,
@@ -431,19 +501,33 @@ def save_verification_draft(
         ).first()
         if field_row:
             old_val = field_row.corrected_value or field_row.normalized_value
-            field_row.corrected_value = f.corrected_value
-            if old_val != f.corrected_value:
-                # Add history entry for change
-                history = VerificationHistory(
+            if f.not_on_document:
+                field_row.corrected_value = None
+                field_row.requires_human_review = False
+                db.add(VerificationHistory(
                     document_id=doc.id,
                     verifier_id=current_employee.id,
                     field_key=f.field_key,
                     previous_value=old_val,
-                    new_value=f.corrected_value,
-                    action="SAVE_DRAFT",
-                    remarks=payload.remarks,
-                )
-                db.add(history)
+                    new_value=None,
+                    action="NOT_ON_DOCUMENT",
+                    remarks=payload.remarks or "Recorded as not on the document",
+                ))
+            else:
+                field_row.corrected_value = f.corrected_value
+                if f.is_confirmed:
+                    field_row.requires_human_review = False
+                if old_val != f.corrected_value:
+                    history = VerificationHistory(
+                        document_id=doc.id,
+                        verifier_id=current_employee.id,
+                        field_key=f.field_key,
+                        previous_value=old_val,
+                        new_value=f.corrected_value,
+                        action="SAVE_DRAFT",
+                        remarks=payload.remarks,
+                    )
+                    db.add(history)
 
     # Update child tables
     rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
@@ -515,7 +599,7 @@ def submit_verification(
         required_keys = AGREEMENT_MANDATORY_FIELD_KEYS
     else:
         required_keys = MANDATORY_FIELD_KEYS
-    confirmed_keys = {f.field_key for f in payload.fields if f.is_confirmed}
+    confirmed_keys = {f.field_key for f in payload.fields if f.is_confirmed or f.not_on_document}
     missing_confirmations = required_keys - confirmed_keys
     if missing_confirmations:
         raise HTTPException(
@@ -529,6 +613,7 @@ def submit_verification(
         )
 
     # 1. Update Document status to VERIFIED
+    doc.assigned_verifier_id = current_employee.id
     doc.processing_status = ProcessingStatus.VERIFIED
     doc.verification_status = VerificationStatus.VERIFIED
 
@@ -540,21 +625,34 @@ def submit_verification(
         ).first()
         if field_row:
             old_val = field_row.corrected_value or field_row.normalized_value
-            new_val = f.corrected_value if f.corrected_value is not None else field_row.normalized_value
-            field_row.corrected_value = new_val
-            field_row.requires_human_review = False
+            if f.not_on_document:
+                field_row.corrected_value = None
+                field_row.requires_human_review = False
+                history = VerificationHistory(
+                    document_id=doc.id,
+                    verifier_id=current_employee.id,
+                    field_key=f.field_key,
+                    previous_value=old_val,
+                    new_value=None,
+                    action="NOT_ON_DOCUMENT",
+                    remarks=payload.remarks or "Recorded as not on the document",
+                )
+                db.add(history)
+            else:
+                new_val = f.corrected_value if f.corrected_value is not None else field_row.normalized_value
+                field_row.corrected_value = new_val
+                field_row.requires_human_review = False
 
-            # Add verification history record
-            history = VerificationHistory(
-                document_id=doc.id,
-                verifier_id=current_employee.id,
-                field_key=f.field_key,
-                previous_value=old_val,
-                new_value=new_val,
-                action="VERIFY",
-                remarks=payload.remarks,
-            )
-            db.add(history)
+                history = VerificationHistory(
+                    document_id=doc.id,
+                    verifier_id=current_employee.id,
+                    field_key=f.field_key,
+                    previous_value=old_val,
+                    new_value=new_val,
+                    action="VERIFY",
+                    remarks=payload.remarks,
+                )
+                db.add(history)
 
     # 3. Update RTCRecord & child tables with verified values
     rtc = db.query(RTCRecord).filter(RTCRecord.document_id == doc.id).first()
@@ -664,4 +762,55 @@ def return_for_reprocessing(
         "status": "RETURNED_FOR_REPROCESSING",
         "document_id": doc.id,
         "processing_status": "OCR_PENDING",
+    }
+
+
+@router.post("/documents/{document_id}/request-clearer-scan")
+def request_clearer_scan(
+    document_id: str,
+    payload: VerificationClearerScanRequest,
+    request: Request,
+    current_employee: Employee = Depends(require_verifier),
+    db: Session = Depends(get_db),
+):
+    """Send a document back to its uploader requesting a clearer scan (REUPLOAD_REQUIRED)."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if doc.assigned_verifier_id and doc.assigned_verifier_id != current_employee.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Document is claimed by another verifier")
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    doc.processing_status = ProcessingStatus.REUPLOAD_REQUIRED
+    doc.verification_status = VerificationStatus.FAILED
+    doc.assigned_verifier_id = None
+    doc.claimed_at = None
+
+    history = VerificationHistory(
+        document_id=doc.id,
+        verifier_id=current_employee.id,
+        field_key=payload.reason[:100],
+        previous_value=None,
+        new_value=None,
+        action="REQUEST_CLEARER_SCAN",
+        remarks=payload.remarks,
+    )
+    db.add(history)
+    db.commit()
+
+    log_audit(
+        db=db,
+        action="CLEARER_SCAN_REQUESTED",
+        employee_id=current_employee.id,
+        employee_code_attempted=current_employee.employee_id,
+        ip_address=client_ip,
+        details={"document_id": doc.id, "reason": payload.reason, "remarks": payload.remarks},
+    )
+
+    return {
+        "status": "REUPLOAD_REQUIRED",
+        "document_id": doc.id,
+        "processing_status": "REUPLOAD_REQUIRED",
     }

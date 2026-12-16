@@ -1,26 +1,24 @@
-import React, { useEffect, useState, useCallback } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { useAuth, API_BASE } from "../context/AuthContext";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { API_BASE, useAuth } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
-import { StatusBadge } from "../components/StatusBadge";
 import { CadastralMapViewer, type CadastralMapData, type CadastralParcelItem } from "../components/CadastralMapViewer";
 import {
+  type DocumentTypeOption,
+  formatDateIST,
+  getDocumentTypeDisplay,
+} from "../utils/uploaderHelpers";
+import {
   ArrowLeft,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  CheckCircle,
-  AlertTriangle,
-  Save,
-  Send,
-  RotateCcw,
-  Plus,
-  Trash2,
-  History,
-  Lock,
   GitCompare,
+  Lock,
+  Plus,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 
 interface DocumentFieldDetail {
@@ -29,6 +27,7 @@ interface DocumentFieldDetail {
   extracted_value: string | null;
   normalized_value: string | null;
   corrected_value: string | null;
+  not_on_document?: boolean;
   ocr_confidence: number;
   validation_confidence: number;
   requires_human_review: boolean;
@@ -59,6 +58,7 @@ interface WorkspaceData {
   mime_type: string;
   file_size: number;
   uploaded_at: string;
+  uploaded_by_employee_id?: string | null;
   claimed_at: string | null;
   assigned_verifier_id: string | null;
   assigned_verifier_name: string | null;
@@ -72,20 +72,6 @@ interface WorkspaceData {
   agreement_of_sale?: {
     id: string;
     document_id: string;
-    certificate_number: string | null;
-    certificate_issue_date: string | null;
-    account_reference: string | null;
-    unique_document_reference: string | null;
-    purchased_by: string | null;
-    description_of_document: string | null;
-    description: string | null;
-    consideration_price: string | null;
-    seller_name: string | null;
-    buyer_name: string | null;
-    stamp_duty_paid_by: string | null;
-    stamp_duty_amount: string | null;
-    agreement_type: string | null;
-    agreement_date: string | null;
     overall_confidence: number | null;
     is_verified: boolean;
     matched_rtc_record_id: string | null;
@@ -95,67 +81,241 @@ interface WorkspaceData {
   } | null;
   verification_history: Array<{
     id: string;
-    verifier_name: string;
     field_key: string | null;
-    previous_value: string | null;
-    new_value: string | null;
     action: string;
     remarks: string | null;
     created_at: string;
   }>;
 }
 
+interface FieldInputState {
+  value: string;
+  confirmed: boolean;
+  notOnDoc: boolean;
+}
+
+const RTC_FIELD_ORDER = [
+  "survey_hissa",
+  "landowners",
+  "land_extent",
+  "location",
+  "mutation_number",
+  "crops",
+] as const;
+
+const CADASTRAL_FIELD_ORDER = [
+  "cadastral_location",
+  "survey_numbers",
+  "boundaries_geometry",
+  "map_extent_area",
+  "geo_features",
+  "orientation_scale",
+] as const;
+
+const AGREEMENT_SECTIONS = [
+  {
+    id: "estamp",
+    title: "e-Stamp Details",
+    items: [
+      { key: "certificate_number", label: "Certificate Number", placeholder: "e.g. IN-KA300478108434791" },
+      { key: "certificate_issue_date", label: "Certificate Issued Date", placeholder: "e.g. 10-Nov-2010 10:50 AM" },
+      { key: "account_reference", label: "Account Reference", placeholder: "e.g. NONACC (FI)/..." },
+      { key: "unique_document_reference", label: "Unique Document Reference", placeholder: "e.g. SUBIN-KA..." },
+      { key: "purchased_by", label: "Purchased By", placeholder: "Purchaser of e-Stamp" },
+      { key: "description_of_document", label: "Description of Document", placeholder: "e.g. Article 12 Bond" },
+      { key: "description", label: "Description", placeholder: "e.g. AGREEMENT" },
+      { key: "consideration_price", label: "Consideration Price (Rs.)", placeholder: "e.g. Rs. 0 (Zero)" },
+      { key: "seller_name", label: "Seller", placeholder: "Mapped from First Party" },
+      { key: "buyer_name", label: "Buyer", placeholder: "Mapped from Second Party" },
+      { key: "stamp_duty_paid_by", label: "Stamp Duty Paid By", placeholder: "Name of stamp duty payer" },
+      { key: "stamp_duty_amount", label: "Stamp Duty Amount (Rs.)", placeholder: "e.g. Rs. 200 (Two Hundred only)" },
+    ],
+  },
+  {
+    id: "agreement",
+    title: "Agreement Details",
+    items: [
+      { key: "agreement_type", label: "Agreement Type", placeholder: "e.g. Agreement of Sale" },
+      { key: "agreement_date", label: "Agreement Date", placeholder: "e.g. 16 November 2010" },
+    ],
+  },
+];
+
+function parseLocationParts(raw: string): [string, string, string] {
+  if (!raw.trim()) return ["", "", ""];
+  const parts = raw.split(/[,;\n]+/).map((p) => p.trim());
+  return [parts[0] || "", parts[1] || "", parts[2] || ""];
+}
+
+function normalizeBboxPercent(
+  bbox: any,
+  natW: number,
+  natH: number
+): { left: number; top: number; width: number; height: number } | null {
+  if (!bbox) return null;
+  let x1 = 0;
+  let y1 = 0;
+  let x2 = 0;
+  let y2 = 0;
+  if (Array.isArray(bbox) && bbox.length >= 4 && Array.isArray(bbox[0])) {
+    const xs = bbox.map((pt: number[]) => pt[0]);
+    const ys = bbox.map((pt: number[]) => pt[1]);
+    x1 = Math.min(...xs);
+    x2 = Math.max(...xs);
+    y1 = Math.min(...ys);
+    y2 = Math.max(...ys);
+  } else if (Array.isArray(bbox) && bbox.length === 4 && typeof bbox[0] === "number") {
+    [x1, y1, x2, y2] = bbox;
+  } else {
+    return null;
+  }
+  if (x2 <= 1 && y2 <= 1) {
+    return {
+      left: Math.max(0, x1 * 100),
+      top: Math.max(0, y1 * 100),
+      width: Math.max(1, (x2 - x1) * 100),
+      height: Math.max(1, (y2 - y1) * 100),
+    };
+  }
+  const refW = natW > 0 ? natW : 1200;
+  const refH = natH > 0 ? natH : 800;
+  return {
+    left: Math.max(0, Math.min(98, (x1 / refW) * 100)),
+    top: Math.max(0, Math.min(98, (y1 / refH) * 100)),
+    width: Math.max(2, Math.min(100, ((x2 - x1) / refW) * 100)),
+    height: Math.max(1.5, Math.min(100, ((y2 - y1) / refH) * 100)),
+  };
+}
+
+function formatFriendlyWorkspaceStatus(
+  procStatus: string,
+  t: typeof import("../i18n/translations").translations.en
+): { label: string; className: string } {
+  switch (procStatus) {
+    case "VERIFIED":
+      return { label: t.badgeVERIFIED, className: "bg-[#E3F1D6] text-[#1E5410]" };
+    case "UNDER_VERIFICATION":
+      return { label: t.statusReviewedBadge, className: "bg-[#EDE6F7] text-[#4B2E83]" };
+    case "REUPLOAD_REQUIRED":
+      return { label: t.statusSentBack, className: "bg-[#FFF3CD] text-[#7A5200]" };
+    default:
+      return { label: t.statusAwaitingBadge, className: "bg-[#EEF2DD] text-[#2E4A27]" };
+  }
+}
+
 export const VerificationWorkspace: React.FC = () => {
   const { documentId } = useParams<{ documentId: string }>();
   const { employee, token } = useAuth();
-  const { t } = useLanguage();
+  const { language, t, toggleLanguage } = useLanguage();
   const navigate = useNavigate();
 
+  const [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Document Viewer States
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [zoom, setZoom] = useState<number>(100);
-  const [focusedFieldKey, setFocusedFieldKey] = useState<string | null>(null);
+  // Viewer state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const [rot, setRot] = useState(0);
+  const [imgSize, setImgSize] = useState({ width: 842, height: 595 });
   const [pageImageUrl, setPageImageUrl] = useState<string | null>(null);
-  const [imageLoading, setImageLoading] = useState<boolean>(false);
+  const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [leftPct, setLeftPct] = useState(50);
+  const viewerScrollRef = useRef<HTMLDivElement | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const [viewerWidthPx, setViewerWidthPx] = useState(560);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Form Fields State
-  const [formFields, setFormFields] = useState<Record<string, { value: string; confirmed: boolean }>>({
-    survey_hissa: { value: "", confirmed: false },
-    landowners: { value: "", confirmed: false },
-    land_extent: { value: "", confirmed: false },
-    location: { value: "", confirmed: false },
-    mutation_number: { value: "", confirmed: false },
-    crops: { value: "", confirmed: false },
+  // Field form states
+  const [formFields, setFormFields] = useState<Record<string, FieldInputState>>({});
+  const [landownersList, setLandownersList] = useState<Landowner[]>([{ owner_name: "", sequence_no: 1 }]);
+  const [cropsList, setCropsList] = useState<Crop[]>([{ crop_name: "" }]);
+  const [locationParts, setLocationParts] = useState<[string, string, string]>(["", "", ""]);
+  const [focusedFieldKey, setFocusedFieldKey] = useState<string>("survey_hissa");
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
+
+  // Cadastral map state
+  const [cadastralMeta, setCadastralMeta] = useState({
+    district: "",
+    taluk: "",
+    hobli: "",
+    village: "",
+    scale_text: "",
+    north_arrow_detected: false,
   });
-
-  const [landownersList, setLandownersList] = useState<Landowner[]>([]);
-  const [cropsList, setCropsList] = useState<Crop[]>([]);
-
-  // Cadastral Map State
-  const [cadastralMeta, setCadastralMeta] = useState<{
-    district: string;
-    taluk: string;
-    hobli: string;
-    village: string;
-    scale_text: string;
-    north_arrow_detected: boolean;
-  }>({ district: "", taluk: "", hobli: "", village: "", scale_text: "", north_arrow_detected: false });
   const [parcelsList, setParcelsList] = useState<CadastralParcelItem[]>([]);
   const [selectedParcelIndex, setSelectedParcelIndex] = useState<number | null>(null);
   const [rtcCandidates, setRtcCandidates] = useState<Array<any>>([]);
-  const [selectedRtcId, setSelectedRtcId] = useState<string>("");
+  const [selectedRtcId, setSelectedRtcId] = useState("");
   const [comparisonResult, setComparisonResult] = useState<any>(null);
-  const [isComparing, setIsComparing] = useState<boolean>(false);
+  const [isComparing, setIsComparing] = useState(false);
 
-  // Reprocess Modal
-  const [isReturnModalOpen, setIsReturnModalOpen] = useState<boolean>(false);
-  const [returnRemarks, setReturnRemarks] = useState<string>("");
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  // Menus, modals, dirty state, toast
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  const [sendModalMode, setSendModalMode] = useState<"return" | "clearer" | null>(null);
+  const [modalRemarks, setModalRemarks] = useState("");
+  const [modalReason, setModalReason] = useState<string>("Blurry or unreadable");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_BASE}/documents/config`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.document_types) {
+          setDocumentTypes(data.document_types);
+        }
+      })
+      .catch(() => {});
+  }, [token]);
+
+  useEffect(() => {
+    const closeMenus = () => {
+      setDetailsOpen(false);
+      setSendMenuOpen(false);
+    };
+    window.addEventListener("click", closeMenus);
+    return () => window.removeEventListener("click", closeMenus);
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [isDirty]);
+
+  useEffect(() => {
+    const updateSize = () => {
+      if (viewerScrollRef.current) {
+        setViewerWidthPx(Math.max(280, viewerScrollRef.current.clientWidth - 32));
+      }
+    };
+    updateSize();
+    window.addEventListener("resize", updateSize);
+    return () => window.removeEventListener("resize", updateSize);
+  }, [leftPct]);
 
   const fetchWorkspace = useCallback(async () => {
     if (!token || !documentId) return;
@@ -166,67 +326,87 @@ export const VerificationWorkspace: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
-        throw new Error("Failed to load verification workspace");
+        throw new Error("Could not load verification workspace.");
       }
       const data: WorkspaceData = await res.json();
       setWorkspace(data);
 
-      // Initialize form values from fields (RTC, Cadastral Map, or Agreement of Sale)
       const isCadastral = data.document_type === "CADASTRAL_MAP";
       const isAgreement = data.document_type === "AGREEMENT_OF_SALE";
-      const newFormFields: Record<string, { value: string; confirmed: boolean }> = isCadastral
-        ? {
-            cadastral_location: { value: "", confirmed: false },
-            survey_numbers: { value: "", confirmed: false },
-            boundaries_geometry: { value: "", confirmed: false },
-            map_extent_area: { value: "", confirmed: false },
-            geo_features: { value: "", confirmed: false },
-            orientation_scale: { value: "", confirmed: false },
-          }
-        : isAgreement
-        ? {
-            certificate_number: { value: "", confirmed: false },
-            certificate_issue_date: { value: "", confirmed: false },
-            account_reference: { value: "", confirmed: false },
-            unique_document_reference: { value: "", confirmed: false },
-            purchased_by: { value: "", confirmed: false },
-            description_of_document: { value: "", confirmed: false },
-            description: { value: "", confirmed: false },
-            consideration_price: { value: "", confirmed: false },
-            seller_name: { value: "", confirmed: false },
-            buyer_name: { value: "", confirmed: false },
-            stamp_duty_paid_by: { value: "", confirmed: false },
-            stamp_duty_amount: { value: "", confirmed: false },
-            agreement_type: { value: "", confirmed: false },
-            agreement_date: { value: "", confirmed: false },
-          }
-        : {
-            survey_hissa: { value: "", confirmed: false },
-            landowners: { value: "", confirmed: false },
-            land_extent: { value: "", confirmed: false },
-            location: { value: "", confirmed: false },
-            mutation_number: { value: "", confirmed: false },
-            crops: { value: "", confirmed: false },
-          };
+      const initFields: Record<string, FieldInputState> = {};
 
+      if (isCadastral) {
+        CADASTRAL_FIELD_ORDER.forEach((k) => {
+          initFields[k] = { value: "", confirmed: false, notOnDoc: false };
+        });
+      } else if (isAgreement) {
+        AGREEMENT_SECTIONS.forEach((sec) => {
+          sec.items.forEach((it) => {
+            initFields[it.key] = { value: "", confirmed: false, notOnDoc: false };
+          });
+        });
+      } else {
+        RTC_FIELD_ORDER.forEach((k) => {
+          initFields[k] = { value: "", confirmed: false, notOnDoc: false };
+        });
+      }
+
+      const alreadyVerified = data.processing_status === "VERIFIED";
       data.fields.forEach((f) => {
-        newFormFields[f.field_key] = {
-          value: f.corrected_value !== null ? f.corrected_value : (f.normalized_value || ""),
-          confirmed: false,
+        const isNotOnDoc = Boolean(f.not_on_document);
+        const val = isNotOnDoc
+          ? ""
+          : f.corrected_value !== null && f.corrected_value !== undefined
+          ? f.corrected_value
+          : f.normalized_value || f.extracted_value || "";
+        const wasSavedReviewed =
+          isNotOnDoc ||
+          (alreadyVerified && !f.requires_human_review) ||
+          (f.corrected_value !== null && !f.requires_human_review);
+        initFields[f.field_key] = {
+          value: val,
+          confirmed: wasSavedReviewed,
+          notOnDoc: isNotOnDoc,
         };
       });
 
-      setFormFields(newFormFields);
-      setLandownersList(
-        data.landowners.length > 0
-          ? data.landowners
-          : [{ owner_name: "", sequence_no: 1 }]
-      );
-      setCropsList(
-        data.crops.length > 0
-          ? data.crops
-          : [{ crop_name: "" }]
-      );
+      setFormFields(initFields);
+
+      if (!isCadastral && !isAgreement) {
+        if (initFields.landowners?.notOnDoc) {
+          setLandownersList([{ owner_name: "", sequence_no: 1 }]);
+        } else if (data.landowners.length > 0) {
+          setLandownersList(data.landowners);
+        } else if (initFields.landowners?.value) {
+          const splitOwners = initFields.landowners.value
+            .split(/[;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          setLandownersList(
+            splitOwners.length > 0
+              ? splitOwners.map((name, i) => ({ owner_name: name, sequence_no: i + 1 }))
+              : [{ owner_name: "", sequence_no: 1 }]
+          );
+        } else {
+          setLandownersList([{ owner_name: "", sequence_no: 1 }]);
+        }
+
+        if (initFields.location?.notOnDoc) {
+          setLocationParts(["", "", ""]);
+        } else {
+          setLocationParts(parseLocationParts(initFields.location?.value || ""));
+        }
+
+        if (initFields.crops?.notOnDoc) {
+          setCropsList([{ crop_name: "" }]);
+        } else if (data.crops.length > 0) {
+          setCropsList(data.crops);
+        } else if (initFields.crops?.value) {
+          setCropsList([{ crop_name: initFields.crops.value }]);
+        } else {
+          setCropsList([{ crop_name: "" }]);
+        }
+      }
 
       if (isCadastral && data.cadastral_map) {
         const cm = data.cadastral_map;
@@ -241,7 +421,6 @@ export const VerificationWorkspace: React.FC = () => {
         setParcelsList(cm.parcels || []);
         setSelectedParcelIndex(cm.parcels?.[0]?.parcel_index ?? null);
 
-        // Fetch RTC candidates for comparison
         fetch(`${API_BASE}/cadastral/documents/${data.document_id}/compare-rtc`, {
           headers: { Authorization: `Bearer ${token}` },
         })
@@ -256,8 +435,20 @@ export const VerificationWorkspace: React.FC = () => {
           })
           .catch(() => {});
       }
+
+      const firstKey = Object.keys(initFields)[0] || "survey_hissa";
+      const firstFlagged = Object.keys(initFields).find((k) => {
+        const fMeta = data.fields.find((df) => df.field_key === k);
+        return (
+          !initFields[k].confirmed &&
+          fMeta &&
+          (fMeta.ocr_confidence < 0.4 || fMeta.requires_human_review)
+        );
+      });
+      setFocusedFieldKey(firstFlagged || firstKey);
+      setIsDirty(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Error fetching workspace");
+      setErrorMsg(err instanceof Error ? err.message : "Error loading workspace");
     } finally {
       setIsLoading(false);
     }
@@ -267,25 +458,19 @@ export const VerificationWorkspace: React.FC = () => {
     fetchWorkspace();
   }, [fetchWorkspace]);
 
-  // Authenticated page image fetching (convert blob to object URL)
   useEffect(() => {
     if (!token || !workspace?.document_id) return;
     let active = true;
     let objectUrl: string | null = null;
-
-    const fetchImage = async () => {
+    const loadImg = async () => {
       setImageLoading(true);
       setImageError(null);
       try {
         const res = await fetch(
           `${API_BASE}/verification/documents/${workspace.document_id}/pages/${currentPage}/image`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          }
+          { headers: { Authorization: `Bearer ${token}` } }
         );
-        if (!res.ok) {
-          throw new Error("Failed to load document page image");
-        }
+        if (!res.ok) throw new Error("Failed to load document page image");
         const blob = await res.blob();
         if (active) {
           objectUrl = URL.createObjectURL(blob);
@@ -296,174 +481,262 @@ export const VerificationWorkspace: React.FC = () => {
           setImageError(err instanceof Error ? err.message : "Error loading page");
         }
       } finally {
-        if (active) {
-          setImageLoading(false);
-        }
+        if (active) setImageLoading(false);
       }
     };
-
-    fetchImage();
-
+    loadImg();
     return () => {
       active = false;
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [token, workspace?.document_id, currentPage]);
 
-  // Field change helpers
-  const handleFieldChange = (key: string, val: string) => {
-    setFormFields((prev) => ({
-      ...prev,
-      [key]: { ...prev[key], value: val },
-    }));
-  };
+  const orderedKeys = useMemo(() => {
+    if (!workspace) return [...RTC_FIELD_ORDER];
+    if (workspace.document_type === "CADASTRAL_MAP") return [...CADASTRAL_FIELD_ORDER];
+    if (workspace.document_type === "AGREEMENT_OF_SALE") {
+      return AGREEMENT_SECTIONS.flatMap((s) => s.items.map((i) => i.key));
+    }
+    return [...RTC_FIELD_ORDER];
+  }, [workspace]);
 
-  const toggleConfirm = (key: string) => {
-    setFormFields((prev) => ({
-      ...prev,
-      [key]: { ...prev[key], confirmed: !prev[key]?.confirmed },
-    }));
-  };
+  const isFieldFlagged = useCallback(
+    (key: string) => {
+      const fMeta = workspace?.fields.find((f) => f.field_key === key);
+      if (!fMeta) return false;
+      return fMeta.ocr_confidence < 0.4 || Boolean(fMeta.requires_human_review);
+    },
+    [workspace]
+  );
 
-  // Landowners helpers
-  const handleAddOwner = () => {
-    setLandownersList((prev) => [
-      ...prev,
-      { owner_name: "", sequence_no: prev.length + 1 },
-    ]);
-  };
-
-  const handleRemoveOwner = (index: number) => {
-    setLandownersList((prev) => prev.filter((_, idx) => idx !== index));
-  };
-
-  const handleOwnerChange = (index: number, name: string) => {
-    setLandownersList((prev) => {
-      const updated = [...prev];
-      updated[index].owner_name = name;
-      return updated;
-    });
-  };
-
-  // Crops helpers
-  const handleAddCrop = () => {
-    setCropsList((prev) => [...prev, { crop_name: "" }]);
-  };
-
-  const handleRemoveCrop = (index: number) => {
-    setCropsList((prev) => prev.filter((_, idx) => idx !== index));
-  };
-
-  const handleCropChange = (index: number, name: string, acres?: string, guntas?: string) => {
-    setCropsList((prev) => {
-      const updated = [...prev];
-      updated[index] = {
-        ...updated[index],
-        crop_name: name,
-        cultivated_acres: acres ? parseFloat(acres) : updated[index].cultivated_acres,
-        cultivated_guntas: guntas ? parseFloat(guntas) : updated[index].cultivated_guntas,
-      };
-      return updated;
-    });
-  };
-
-  // Save Draft
-  const handleSaveDraft = async () => {
-    if (!token || !documentId) return;
-    setIsSubmitting(true);
-    try {
-      const payload: any = {
-        fields: Object.entries(formFields).map(([key, v]) => ({
-          field_key: key,
-          corrected_value: v.value,
-          is_confirmed: v.confirmed,
-        })),
-        landowners: landownersList,
-        crops: cropsList,
-        remarks: "Draft saved by verifier",
-      };
-      if (workspace?.document_type === "CADASTRAL_MAP") {
-        payload.cadastral_metadata = cadastralMeta;
-        payload.parcels = parcelsList;
+  const selectField = useCallback(
+    (key: string, fromDoc = false) => {
+      setFocusedFieldKey(key);
+      const fMeta = workspace?.fields.find((f) => f.field_key === key);
+      if (fMeta?.page_number && fMeta.page_number !== currentPage) {
+        setCurrentPage(fMeta.page_number);
       }
+      if (fromDoc) {
+        const card = cardRefs.current[key];
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      } else if (fMeta?.bbox && viewerScrollRef.current && stageContainerRef.current) {
+        const rect = normalizeBboxPercent(fMeta.bbox, imgSize.width, imgSize.height);
+        if (rect) {
+          const v = viewerScrollRef.current;
+          const stageW = stageContainerRef.current.clientWidth;
+          const stageH = stageContainerRef.current.clientHeight;
+          const targetX = (rect.left / 100) * stageW - 80;
+          const targetY = (rect.top / 100) * stageH - 80;
+          v.scrollTo({
+            left: Math.max(0, targetX),
+            top: Math.max(0, targetY),
+            behavior: "smooth",
+          });
+        }
+      }
+    },
+    [workspace, currentPage, imgSize]
+  );
 
+  const advanceToNextUnreviewed = useCallback(
+    (currentKey: string, updated: Record<string, FieldInputState>) => {
+      const idx = orderedKeys.indexOf(currentKey);
+      const nextKey = orderedKeys.find((k, j) => j > idx && !updated[k]?.confirmed);
+      if (nextKey) {
+        selectField(nextKey, false);
+      }
+    },
+    [orderedKeys, selectField]
+  );
+
+  const updateFieldValue = (key: string, val: string) => {
+    setIsDirty(true);
+    setFormFields((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], value: val, notOnDoc: false, confirmed: false },
+    }));
+  };
+
+  const confirmField = (key: string) => {
+    setIsDirty(true);
+    setFormFields((prev) => {
+      const next = {
+        ...prev,
+        [key]: { ...prev[key], confirmed: true, notOnDoc: false },
+      };
+      advanceToNextUnreviewed(key, next);
+      return next;
+    });
+  };
+
+  const markNotOnDocument = (key: string) => {
+    setIsDirty(true);
+    if (key === "landowners") setLandownersList([{ owner_name: "", sequence_no: 1 }]);
+    if (key === "location") setLocationParts(["", "", ""]);
+    if (key === "crops") setCropsList([{ crop_name: "" }]);
+    setFormFields((prev) => {
+      const next = {
+        ...prev,
+        [key]: { value: "", confirmed: true, notOnDoc: true },
+      };
+      advanceToNextUnreviewed(key, next);
+      return next;
+    });
+  };
+
+  const editField = (key: string) => {
+    setFormFields((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], confirmed: false },
+    }));
+    selectField(key, false);
+  };
+
+  const resetFieldToRead = (key: string) => {
+    const fMeta = workspace?.fields.find((f) => f.field_key === key);
+    const readVal = fMeta?.normalized_value || fMeta?.extracted_value || "";
+    setIsDirty(true);
+    setFormFields((prev) => ({
+      ...prev,
+      [key]: { value: readVal, confirmed: false, notOnDoc: false },
+    }));
+    if (key === "location") {
+      setLocationParts(parseLocationParts(readVal));
+    } else if (key === "landowners") {
+      if (workspace?.landowners?.length) {
+        setLandownersList(workspace.landowners);
+      } else {
+        setLandownersList([{ owner_name: readVal, sequence_no: 1 }]);
+      }
+    } else if (key === "crops") {
+      if (workspace?.crops?.length) {
+        setCropsList(workspace.crops);
+      } else {
+        setCropsList([{ crop_name: readVal }]);
+      }
+    }
+  };
+
+  const buildPayload = (forSubmit: boolean) => {
+    const fieldsPayload = orderedKeys.map((key) => {
+      const st = formFields[key] || { value: "", confirmed: false, notOnDoc: false };
+      return {
+        field_key: key,
+        corrected_value: st.notOnDoc ? null : st.value,
+        is_confirmed: forSubmit ? true : st.confirmed,
+        not_on_document: st.notOnDoc,
+      };
+    });
+
+    const payload: any = {
+      fields: fieldsPayload,
+      remarks: forSubmit ? "Verified by verifier" : "Draft saved by verifier",
+    };
+
+    if (workspace?.document_type === "CADASTRAL_MAP") {
+      payload.cadastral_metadata = cadastralMeta;
+      payload.parcels = parcelsList;
+    } else if (workspace?.document_type !== "AGREEMENT_OF_SALE") {
+      const ownersClean = formFields.landowners?.notOnDoc
+        ? []
+        : landownersList.filter((o) => o.owner_name.trim() !== "");
+      const cropsClean = formFields.crops?.notOnDoc
+        ? []
+        : cropsList.filter((c) => c.crop_name.trim() !== "");
+      payload.landowners = ownersClean;
+      payload.crops = cropsClean;
+    }
+    return payload;
+  };
+
+  const handleSaveDraft = async () => {
+    if (!token || !documentId || isSubmitting) return;
+    setIsSubmitting(true);
+    setActionError(null);
+    try {
       const res = await fetch(`${API_BASE}/verification/documents/${documentId}/save-draft`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(buildPayload(false)),
       });
-
-      if (!res.ok) {
-        throw new Error("Failed to save draft");
-      }
-      alert("Verification draft saved successfully.");
-      fetchWorkspace();
+      if (!res.ok) throw new Error("Failed to save draft");
+      setIsDirty(false);
+      const savedTime = new Date().toLocaleTimeString(
+        language === "ka" ? "kn-IN" : "en-US",
+        { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }
+      );
+      setLastSavedTime(savedTime);
+      showToast(t.toastDraftSaved);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Error saving draft");
+      setActionError(err instanceof Error ? err.message : "Error saving draft");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Submit Verification
   const handleSubmitVerification = async () => {
-    if (!token || !documentId) return;
-
-    // Check all 6 groups confirmed
-    const unconfirmed = Object.entries(formFields).filter(([, v]) => !v.confirmed);
-    if (unconfirmed.length > 0) {
-      alert(`All 6 field groups must be reviewed and confirmed before submitting. Unconfirmed: ${unconfirmed.map(([k]) => k).join(", ")}`);
-      return;
-    }
-
-    const confirmMsg =
-      workspace?.document_type === "CADASTRAL_MAP"
-        ? "Are you sure you want to approve and verify this digitized cadastral map?"
-        : "Are you sure you want to approve and legally certify this RTC land record?";
-    if (!window.confirm(confirmMsg)) {
-      return;
-    }
-
+    if (!token || !documentId || isSubmitting) return;
     setIsSubmitting(true);
+    setActionError(null);
     try {
-      const payload: any = {
-        fields: Object.entries(formFields).map(([key, v]) => ({
-          field_key: key,
-          corrected_value: v.value,
-          is_confirmed: true,
-        })),
-        landowners: landownersList,
-        crops: cropsList,
-        remarks: "Legally approved by verifier",
-      };
-      if (workspace?.document_type === "CADASTRAL_MAP") {
-        payload.cadastral_metadata = cadastralMeta;
-        payload.parcels = parcelsList;
-      }
-
       const res = await fetch(`${API_BASE}/verification/documents/${documentId}/submit`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(buildPayload(true)),
       });
-
       if (!res.ok) {
-        const errData = await res.json();
+        const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail?.message_en || "Verification submission failed");
       }
-
-      alert("Document legally verified and approved.");
-      navigate("/verifier");
+      setIsDirty(false);
+      showToast(t.toastSubmitted);
+      window.setTimeout(() => navigate("/verifier/documents"), 750);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Error submitting verification");
+      setActionError(err instanceof Error ? err.message : "Error submitting verification");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendBackConfirm = async () => {
+    if (!token || !documentId || !sendModalMode || modalRemarks.trim().length < 3) return;
+    setIsSubmitting(true);
+    setActionError(null);
+    try {
+      const endpoint =
+        sendModalMode === "clearer"
+          ? `${API_BASE}/verification/documents/${documentId}/request-clearer-scan`
+          : `${API_BASE}/verification/documents/${documentId}/return`;
+      const body =
+        sendModalMode === "clearer"
+          ? { reason: modalReason || "Other", remarks: modalRemarks.trim() }
+          : { remarks: modalRemarks.trim() };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        throw new Error("Could not process send-back request");
+      }
+      setSendModalMode(null);
+      setIsDirty(false);
+      showToast(sendModalMode === "clearer" ? t.toastClearerRequested : t.toastReturnedOcr);
+      window.setTimeout(() => navigate("/verifier/documents"), 750);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Error returning document");
     } finally {
       setIsSubmitting(false);
     }
@@ -487,7 +760,7 @@ export const VerificationWorkspace: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.detail || "Comparison failed.");
+        setActionError(data.detail || "Comparison failed.");
         return;
       }
       setComparisonResult(data);
@@ -495,86 +768,32 @@ export const VerificationWorkspace: React.FC = () => {
         setSelectedParcelIndex(data.matched_parcel_index);
       }
     } catch {
-      alert("Error comparing RTC and cadastral map.");
+      setActionError("Error comparing RTC and cadastral map.");
     } finally {
       setIsComparing(false);
     }
   };
 
-  const handleParcelEdit = (parcelIdx: number, patch: Partial<CadastralParcelItem>) => {
-    setParcelsList((prev) =>
-      prev.map((p) => (p.parcel_index === parcelIdx ? { ...p, ...patch } : p))
-    );
+  const startSplitDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const onMove = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setLeftPct(Math.max(30, Math.min(70, pct)));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   };
-
-  const handleAddManualParcel = () => {
-    const nextIdx = parcelsList.length > 0 ? Math.max(...parcelsList.map((p) => p.parcel_index)) + 1 : 1;
-    setParcelsList((prev) => [
-      ...prev,
-      {
-        parcel_index: nextIdx,
-        survey_number: "",
-        hissa_number: "",
-        area_text: "",
-        area_acres: null,
-        area_guntas: null,
-        ocr_confidence: 1.0,
-        geometry_confidence: 0.0,
-        is_valid_geometry: false,
-        validation_notes: "Manually added by verifier",
-        requires_human_review: true,
-        is_verified: false,
-      },
-    ]);
-    setSelectedParcelIndex(nextIdx);
-  };
-
-  // Return for Reprocessing
-  const handleReturnSubmit = async () => {
-    if (!token || !documentId) return;
-    if (!returnRemarks.trim()) {
-      alert(t.remarksRequiredError);
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const res = await fetch(`${API_BASE}/verification/documents/${documentId}/return`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ remarks: returnRemarks.trim() }),
-      });
-
-      if (!res.ok) {
-        throw new Error("Failed to return document for reprocessing");
-      }
-
-      alert("Document returned to OCR queue for reprocessing.");
-      navigate("/verifier");
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Error returning document");
-    } finally {
-      setIsSubmitting(false);
-      setIsReturnModalOpen(false);
-    }
-  };
-
-  // Review progress computation
-  const fieldKeys = Object.keys(formFields);
-  const totalRequiredGroups = fieldKeys.length > 0 ? fieldKeys.length : 6;
-  const confirmedCount = Object.values(formFields).filter((f) => f.confirmed).length;
-  const allConfirmed = confirmedCount === totalRequiredGroups;
-
-  // Selected field bbox
-  const selectedField = workspace?.fields.find((f) => f.field_key === focusedFieldKey);
-  const bboxData = selectedField?.bbox;
 
   if (isLoading) {
     return (
-      <div className="min-h-[80vh] flex items-center justify-center text-bhoomi-dark text-sm font-medium">
+      <div className="min-h-screen flex items-center justify-center bg-brand-surface text-brand-900 text-sm font-medium">
         {t.loadingWorkspace}
       </div>
     );
@@ -582,13 +801,14 @@ export const VerificationWorkspace: React.FC = () => {
 
   if (errorMsg || !workspace) {
     return (
-      <div className="max-w-4xl mx-auto p-6 text-center">
-        <div className="bg-red-50 text-red-700 p-4 rounded border border-red-200 text-sm mb-4">
+      <div className="min-h-screen flex flex-col items-center justify-center bg-brand-surface p-6 text-center">
+        <div className="bg-white border border-[#E7B0A9] text-[#8E1B10] px-6 py-4 rounded-[10px] text-sm mb-4">
           {errorMsg || "Workspace not found"}
         </div>
         <button
-          onClick={() => navigate("/verifier")}
-          className="px-4 py-2 bg-bhoomi-primary text-white text-xs font-semibold rounded"
+          type="button"
+          onClick={() => navigate("/verifier/documents")}
+          className="px-4 py-2 bg-brand-700 text-white text-xs font-medium rounded-[6px]"
         >
           {t.btnBackToQueue}
         </button>
@@ -599,81 +819,281 @@ export const VerificationWorkspace: React.FC = () => {
   const isLockedByOther = Boolean(
     workspace.assigned_verifier_id && workspace.assigned_verifier_id !== employee?.id
   );
+  const typeLabel = getDocumentTypeDisplay(workspace.document_type, t, language, documentTypes);
+  const statusInfo = formatFriendlyWorkspaceStatus(workspace.processing_status, t);
+
+  const totalRequired = orderedKeys.length;
+  const doneCount = orderedKeys.filter((k) => formFields[k]?.confirmed).length;
+  const flaggedOpenKeys = orderedKeys.filter(
+    (k) => isFieldFlagged(k) && !formFields[k]?.confirmed
+  );
+  const allDone = doneCount === totalRequired;
+
+  const baseImgW = Math.max(280, viewerWidthPx);
+  const scaledW = baseImgW * zoom;
+  const scaledH = (scaledW * imgSize.height) / Math.max(1, imgSize.width);
+  const stageW = rot % 180 ? scaledH : scaledW;
+  const stageH = rot % 180 ? scaledW : scaledH;
+
+  const visibleOverlays = workspace.fields.filter(
+    (f) => f.bbox && (f.page_number || 1) === currentPage
+  );
+
+  const rtcStepLabels: Record<string, string> = {
+    survey_hissa: t.stepSurvey,
+    landowners: t.stepOwner,
+    land_extent: t.stepExtent,
+    location: t.stepLocation,
+    mutation_number: t.stepMutation,
+    crops: t.stepCrop,
+  };
+  const rtcCardTitles: Record<string, string> = {
+    survey_hissa: t.cardSurveyTitle,
+    landowners: t.cardOwnerTitle,
+    land_extent: t.cardExtentTitle,
+    location: t.cardLocationTitle,
+    mutation_number: t.cardMutationTitle,
+    crops: t.cardCropTitle,
+  };
+  const cadastralLabels: Record<string, { short: string; full: string }> = {
+    cadastral_location: { short: "Location", full: "Jurisdiction & Location" },
+    survey_numbers: { short: "Survey", full: "Survey & Hissa Numbers" },
+    boundaries_geometry: { short: "Boundaries", full: "Parcel Boundaries & Geometry" },
+    map_extent_area: { short: "Extent", full: "Parcel Area & Extent" },
+    geo_features: { short: "Features", full: "Roads, Pathways & Water Bodies" },
+    orientation_scale: { short: "Scale", full: "North Direction & Scale" },
+  };
+
+  const renderConfidencePill = (fMeta?: DocumentFieldDetail) => {
+    if (!fMeta) return null;
+    const low = fMeta.ocr_confidence < 0.4 || fMeta.requires_human_review;
+    const pct = `${Math.round((fMeta.ocr_confidence || 0) * 100)}%`;
+    return (
+      <span
+        className={`text-xs font-medium px-2.5 py-0.5 rounded-full whitespace-nowrap ${
+          low ? "bg-[#FBE4E1] text-[#8E1B10]" : "bg-[#EEF2DD] text-[#2E4A27]"
+        }`}
+      >
+        {low ? `${t.needsAttentionBadge} · ${pct}` : pct}
+      </span>
+    );
+  };
+
+  const renderCardActions = (key: string, st: FieldInputState) => (
+    <div className="mt-3 pt-2.5 border-t border-[#EDF1E4] flex items-center gap-2">
+      {st.confirmed ? (
+        <>
+          <div className="text-[13px] font-medium text-brand-700">
+            ✓ {st.notOnDoc ? t.recordedNotOnDocText : t.confirmedStateText}
+          </div>
+          <span className="flex-1" />
+          {!isLockedByOther && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                editField(key);
+              }}
+              className="text-xs font-medium text-brand-700 hover:underline"
+            >
+              {t.editBtnShort}
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          {!isLockedByOther && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                resetFieldToRead(key);
+              }}
+              className="text-xs font-medium text-brand-700 hover:underline"
+            >
+              {t.resetToReadBtn}
+            </button>
+          )}
+          <span className="flex-1" />
+          <button
+            type="button"
+            disabled={isLockedByOther}
+            onClick={(e) => {
+              e.stopPropagation();
+              markNotOnDocument(key);
+            }}
+            className="border border-brand-border bg-white hover:border-brand-500 rounded-[6px] px-3 py-1.5 text-xs font-medium text-brand-900 disabled:opacity-50"
+          >
+            {t.notOnDocBtn}
+          </button>
+          <button
+            type="button"
+            disabled={isLockedByOther}
+            onClick={(e) => {
+              e.stopPropagation();
+              confirmField(key);
+            }}
+            className="bg-brand-700 hover:bg-brand-900 text-white rounded-[6px] px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+          >
+            {t.confirmBtnShort}
+          </button>
+        </>
+      )}
+    </div>
+  );
 
   return (
-    <div className="h-[calc(100vh-64px)] flex flex-col bg-gray-50 overflow-hidden">
-      {/* Top Action & Navigation Bar */}
-      <header className="bg-white border-b border-bhoomi-border px-4 py-2.5 flex items-center justify-between shrink-0 shadow-sm z-10">
-        <div className="flex items-center space-x-3">
+    <div className="h-screen flex flex-col bg-brand-surface overflow-hidden">
+      {/* Slim Workspace Top Bar */}
+      <header className="h-14 bg-white border-b border-brand-border px-4 flex items-center gap-3 shrink-0 z-20">
+        <button
+          type="button"
+          onClick={() => navigate("/verifier/documents")}
+          title={t.btnBackToQueueArrow}
+          aria-label={t.btnBackToQueueArrow}
+          className="w-[34px] h-[34px] border border-brand-border bg-white hover:border-brand-500 rounded-[6px] inline-flex items-center justify-center text-brand-900 shrink-0"
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+
+        <span className="text-sm font-semibold text-brand-900 truncate max-w-[36vw]">
+          {workspace.original_filename}
+        </span>
+
+        <span className="hidden sm:inline-block px-2 py-0.5 rounded-[4px] bg-[#EEF2DD] text-[#2E4A27] text-xs font-medium shrink-0">
+          {typeLabel}
+        </span>
+
+        <span
+          className={`hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium shrink-0 ${statusInfo.className}`}
+        >
+          {statusInfo.label}
+        </span>
+
+        <div className="flex-1" />
+
+        <button
+          type="button"
+          onClick={toggleLanguage}
+          className="text-xs font-semibold text-brand-900 hover:underline decoration-brand-500 decoration-2 underline-offset-4 px-1.5 py-1"
+        >
+          {t.languageToggle}
+        </button>
+
+        {/* Details Popover */}
+        <div className="relative" onClick={(e) => e.stopPropagation()}>
           <button
-            onClick={() => navigate("/verifier")}
-            className="p-1.5 hover:bg-gray-100 rounded text-gray-600 transition-colors"
-            title={t.btnBackToQueue}
+            type="button"
+            onClick={() => {
+              setDetailsOpen((v) => !v);
+              setSendMenuOpen(false);
+            }}
+            className="h-[34px] px-3 rounded-[6px] border border-brand-border bg-white hover:border-brand-500 text-xs font-medium text-brand-900 inline-flex items-center gap-1"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <span>{t.btnDetails}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-brand-muted" />
           </button>
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="font-bold text-sm text-bhoomi-dark">
-                {workspace.original_filename}
-              </span>
-              <StatusBadge status={workspace.processing_status} />
+
+          {detailsOpen && (
+            <div className="absolute right-0 top-10 w-[290px] bg-white border border-brand-border rounded-[10px] shadow-lg p-3.5 text-xs space-y-2 z-30">
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.drawerDocIdLabel}</span>
+                <b className="font-mono text-brand-900 text-right break-all">{workspace.document_id}</b>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.drawerTypeLabel}</span>
+                <b className="text-brand-900">{typeLabel}</b>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.colUploadedBy}</span>
+                <b className="font-mono text-brand-900">{workspace.uploaded_by_employee_id || "—"}</b>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.drawerUploadedLabel}</span>
+                <b className="text-brand-900 text-right">{formatDateIST(workspace.uploaded_at, language, true)}</b>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.detailsClaimed}</span>
+                <b className="text-brand-900 text-right">
+                  {workspace.claimed_at ? formatDateIST(workspace.claimed_at, language, true) : "—"}
+                </b>
+              </div>
             </div>
-            <div className="text-[11px] text-gray-500 font-mono">
-              ID: {workspace.document_id} • Assigned: {workspace.assigned_verifier_name || "You"}
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Progress & Action Buttons */}
-        <div className="flex items-center space-x-3">
-          <div className="hidden md:flex items-center space-x-2 bg-bhoomi-bg px-3 py-1 rounded border border-bhoomi-border text-xs font-medium text-bhoomi-dark">
-            <span
-              className={`w-2 h-2 rounded-full ${allConfirmed ? "bg-green-600" : "bg-amber-500 animate-pulse"}`}
-            />
-            <span>
-              {t.allReviewedProgress}: {confirmedCount} / {totalRequiredGroups}
-            </span>
-          </div>
-
+        {/* Send Back Dropdown */}
+        <div className="relative" onClick={(e) => e.stopPropagation()}>
           <button
-            onClick={() => setIsReturnModalOpen(true)}
+            type="button"
             disabled={isLockedByOther || isSubmitting}
-            className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded transition-colors inline-flex items-center space-x-1"
+            onClick={() => {
+              setSendMenuOpen((v) => !v);
+              setDetailsOpen(false);
+            }}
+            className="h-[34px] px-3 rounded-[6px] border border-brand-border bg-white hover:border-brand-500 text-xs font-medium text-brand-900 inline-flex items-center gap-1 disabled:opacity-50"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{t.btnReturnReprocess}</span>
+            <span>{t.btnSendBackMenu}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-brand-muted" />
           </button>
 
-          <button
-            onClick={handleSaveDraft}
-            disabled={isLockedByOther || isSubmitting}
-            className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded transition-colors inline-flex items-center space-x-1"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{t.btnSaveDraft}</span>
-          </button>
-
-          <button
-            onClick={handleSubmitVerification}
-            disabled={!allConfirmed || isLockedByOther || isSubmitting}
-            title={!allConfirmed ? t.submitDisabledHint : ""}
-            className={`px-4 py-1.5 text-xs font-bold text-white rounded transition-colors inline-flex items-center space-x-1 shadow-sm ${
-              allConfirmed && !isLockedByOther
-                ? "bg-bhoomi-primary hover:bg-bhoomi-dark"
-                : "bg-gray-300 text-gray-500 cursor-not-allowed"
-            }`}
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{t.btnSubmitVerification}</span>
-          </button>
+          {sendMenuOpen && (
+            <div className="absolute right-0 top-10 w-[235px] bg-white border border-brand-border rounded-[10px] shadow-lg p-1.5 z-30">
+              <button
+                type="button"
+                onClick={() => {
+                  setSendMenuOpen(false);
+                  setModalReason(t.reasonRotated);
+                  setModalRemarks("");
+                  setSendModalMode("return");
+                }}
+                className="w-full text-left px-3 py-2 rounded-[6px] text-[13px] text-brand-900 hover:bg-brand-surface"
+              >
+                {t.menuReturnOcr}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSendMenuOpen(false);
+                  setModalReason("Blurry or unreadable");
+                  setModalRemarks("");
+                  setSendModalMode("clearer");
+                }}
+                className="w-full text-left px-3 py-2 rounded-[6px] text-[13px] text-brand-900 hover:bg-brand-surface"
+              >
+                {t.menuClearerScan}
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Main Workspace (Split Pane) */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Pane: Interactive Leaflet Cadastral Viewer OR RTC Document Viewer */}
-        <div className="w-1/2 border-r border-bhoomi-border bg-gray-200 flex flex-col relative">
+      {isLockedByOther && (
+        <div className="bg-[#FFF3CD] border-b border-brand-border px-4 py-2 text-xs font-medium text-[#7A5200] flex items-center gap-2 shrink-0">
+          <Lock className="w-3.5 h-3.5" />
+          <span>{t.readOnlyLockedBanner}</span>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="bg-[#FBE4E1] border-b border-[#E7B0A9] px-4 py-2 text-xs font-medium text-[#8E1B10] flex items-center justify-between shrink-0">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="underline ml-4">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Split Main Pane */}
+      <div
+        ref={splitContainerRef}
+        className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-white"
+      >
+        {/* Left: Document Viewer */}
+        <div
+          style={{ flexBasis: `${leftPct}%` }}
+          className="min-w-[280px] min-h-[260px] flex flex-col bg-[#EEF2DD] overflow-hidden shrink-0"
+        >
           {workspace.document_type === "CADASTRAL_MAP" ? (
             <CadastralMapViewer
               imageUrl={pageImageUrl}
@@ -688,53 +1108,63 @@ export const VerificationWorkspace: React.FC = () => {
             />
           ) : (
             <>
-              {/* Viewer Controls */}
-              <div className="bg-white/95 backdrop-blur px-3 py-2 border-b border-gray-300 flex items-center justify-between text-xs z-10 shrink-0">
-                <div className="flex items-center space-x-1">
-                  <button
-                    onClick={() => setZoom((z) => Math.max(50, z - 15))}
-                    className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                    title={t.zoomOut}
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono px-2 text-[11px] font-semibold text-gray-700">
-                    {zoom}%
-                  </span>
-                  <button
-                    onClick={() => setZoom((z) => Math.min(250, z + 15))}
-                    className="p-1 hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                    title={t.zoomIn}
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setZoom(100)}
-                    className="px-2 py-1 text-[11px] font-medium hover:bg-gray-100 rounded text-gray-700 border border-gray-200"
-                    title={t.fitScreen}
-                  >
-                    <Maximize2 className="w-3 h-3 inline mr-1" />
-                    100%
-                  </button>
-                </div>
+              <div className="h-11 bg-white border-b border-brand-border px-3 flex items-center gap-1.5 text-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.2).toFixed(2)))}
+                  aria-label={t.zoomOut}
+                  className="px-2 py-1 border border-brand-border bg-white hover:border-brand-500 rounded-[6px] text-brand-900"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="min-w-[44px] text-center font-medium text-brand-900 tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(3, +(z + 0.2).toFixed(2)))}
+                  aria-label={t.zoomIn}
+                  className="px-2 py-1 border border-brand-border bg-white hover:border-brand-500 rounded-[6px] text-brand-900"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoom(1);
+                    setRot(0);
+                  }}
+                  className="px-2.5 py-1 border border-brand-border bg-white hover:border-brand-500 rounded-[6px] text-brand-900 font-medium"
+                >
+                  {t.fitViewBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRot((r) => (r + 90) % 360)}
+                  className="px-2.5 py-1 border border-brand-border bg-white hover:border-brand-500 rounded-[6px] text-brand-900 font-medium inline-flex items-center gap-1"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>{t.rotateViewBtn}</span>
+                </button>
 
-                {/* Page Navigation for Multi-page PDFs */}
                 {workspace.page_count > 1 && (
-                  <div className="flex items-center space-x-2">
+                  <div className="ml-auto flex items-center gap-1.5">
                     <button
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      type="button"
                       disabled={currentPage <= 1}
-                      className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="p-1 border border-brand-border rounded-[6px] bg-white disabled:opacity-40"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                    <span className="font-medium text-[11px] text-gray-700">
+                    <span className="text-brand-muted font-medium">
                       {t.pageLabel} {currentPage} {t.ofLabel} {workspace.page_count}
                     </span>
                     <button
-                      onClick={() => setCurrentPage((p) => Math.min(workspace.page_count, p + 1))}
+                      type="button"
                       disabled={currentPage >= workspace.page_count}
-                      className="p-1 disabled:opacity-30 hover:bg-gray-100 rounded border border-gray-200"
+                      onClick={() => setCurrentPage((p) => Math.min(workspace.page_count, p + 1))}
+                      className="p-1 border border-brand-border rounded-[6px] bg-white disabled:opacity-40"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
@@ -742,202 +1172,273 @@ export const VerificationWorkspace: React.FC = () => {
                 )}
               </div>
 
-              {/* Document Canvas / Image Viewer */}
-              <div className="flex-1 overflow-auto p-4 flex items-start justify-center">
-                <div
-                  className="relative shadow-md transition-all duration-150 bg-white"
-                  style={{ width: `${zoom}%` }}
-                >
-                  {imageLoading && (
-                    <div className="p-8 text-center text-xs text-gray-500 animate-pulse">
-                      {t.loadingWorkspace || "Loading document page..."}
-                    </div>
-                  )}
-                  {imageError && (
-                    <div className="p-8 text-center text-xs text-red-500 font-medium">
-                      {imageError}
-                    </div>
-                  )}
-                  {pageImageUrl && !imageLoading && (
-                    <img
-                      src={pageImageUrl}
-                      alt={`Document Page ${currentPage}`}
-                      className="w-full h-auto object-contain block select-none"
-                    />
-                  )}
-
-                  {/* Bounding Box Highlight Overlay */}
-                  {bboxData && selectedField?.page_number === currentPage && (
+              <div ref={viewerScrollRef} className="flex-1 overflow-auto p-4 relative">
+                {imageLoading && (
+                  <div className="p-10 text-center text-xs text-brand-muted">{t.loadingWorkspace}</div>
+                )}
+                {imageError && (
+                  <div className="p-10 text-center text-xs text-[#8E1B10] font-medium">
+                    {imageError}
+                  </div>
+                )}
+                {pageImageUrl && !imageLoading && (
+                  <div
+                    ref={stageContainerRef}
+                    style={{ width: `${stageW}px`, height: `${stageH}px` }}
+                    className="relative mx-auto"
+                  >
                     <div
-                      className="absolute border-2 border-red-500 bg-red-400/20 pointer-events-none rounded transition-all animate-pulse"
                       style={{
-                        left: `${(bboxData[0][0] / 1200) * 100}%`,
-                        top: `${(bboxData[0][1] / 800) * 100}%`,
-                        width: `${((bboxData[1][0] - bboxData[0][0]) / 1200) * 100}%`,
-                        height: `${((bboxData[2][1] - bboxData[1][1]) / 800) * 100}%`,
+                        width: `${scaledW}px`,
+                        height: `${scaledH}px`,
+                        left: `${(stageW - scaledW) / 2}px`,
+                        top: `${(stageH - scaledH) / 2}px`,
+                        transform: `rotate(${rot}deg)`,
                       }}
-                    />
-                  )}
-                </div>
+                      className="absolute bg-white shadow-[0_2px_12px_rgba(6,59,0,0.12)]"
+                    >
+                      <img
+                        src={pageImageUrl}
+                        alt={`Page ${currentPage}`}
+                        onLoad={(e) => {
+                          const img = e.currentTarget;
+                          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            setImgSize({ width: img.naturalWidth, height: img.naturalHeight });
+                          }
+                        }}
+                        className="w-full h-full block select-none"
+                      />
+                      {visibleOverlays.map((f) => {
+                        const rect = normalizeBboxPercent(f.bbox, imgSize.width, imgSize.height);
+                        if (!rect) return null;
+                        const isActive = f.field_key === focusedFieldKey;
+                        return (
+                          <button
+                            key={f.field_key}
+                            type="button"
+                            aria-label={f.field_key}
+                            onClick={() => selectField(f.field_key, true)}
+                            style={{
+                              left: `${rect.left}%`,
+                              top: `${rect.top}%`,
+                              width: `${rect.width}%`,
+                              height: `${rect.height}%`,
+                            }}
+                            className={`absolute rounded-[3px] border-2 transition-all cursor-pointer ${
+                              isActive
+                                ? "border-brand-700 bg-brand-500/20"
+                                : "border-brand-700/35 bg-brand-700/5 hover:border-brand-700/70"
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}
         </div>
 
-        {/* Right Pane: Cadastral Verification OR RTC 6 Field Groups Verification Form */}
-        <div className="w-1/2 overflow-y-auto p-6 space-y-6 bg-white">
-          <div className="flex items-center justify-between pb-3 border-b border-gray-200">
-            <div>
-              <h3 className="text-base font-bold text-bhoomi-dark">
-                {workspace.document_type === "CADASTRAL_MAP"
-                  ? t.cadastralWorkspaceTitle
-                  : workspace.document_type === "AGREEMENT_OF_SALE"
-                  ? t.agreementWorkspaceTitle
-                  : t.workspaceTitle}
-              </h3>
-              <p className="text-xs text-gray-500">
-                {workspace.document_type === "CADASTRAL_MAP"
-                  ? t.cadastralWorkspaceHelp
-                  : workspace.document_type === "AGREEMENT_OF_SALE"
-                  ? t.agreementWorkspaceHelp
-                  : t.workspaceHelp}
-              </p>
-            </div>
-            {isLockedByOther && (
-              <span className="inline-flex items-center text-xs font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded border border-amber-200">
-                <Lock className="w-3.5 h-3.5 mr-1" />
-                Read-Only (Claimed by {workspace.assigned_verifier_name})
-              </span>
+        {/* Draggable Divider */}
+        <div
+          onMouseDown={startSplitDrag}
+          onDoubleClick={() => setLeftPct(50)}
+          title="Drag to resize panels"
+          className="hidden lg:block w-[5px] bg-[#DCE2CF] hover:bg-brand-500 cursor-col-resize shrink-0 transition-colors"
+        />
+
+        {/* Right: Structured Review Form */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-brand-surface">
+          {/* Progress Rail */}
+          <div className="px-4 py-3 bg-brand-surface border-b border-brand-border/60 flex flex-wrap items-center gap-1.5 shrink-0">
+            {workspace.document_type === "AGREEMENT_OF_SALE" ? (
+              <div className="text-xs font-semibold text-brand-900">
+                {doneCount} / {totalRequired} reviewed
+              </div>
+            ) : (
+              orderedKeys.map((k, idx) => {
+                const st = formFields[k] || { value: "", confirmed: false, notOnDoc: false };
+                const flagged = isFieldFlagged(k) && !st.confirmed;
+                const isCur = k === focusedFieldKey;
+                const label =
+                  workspace.document_type === "CADASTRAL_MAP"
+                    ? cadastralLabels[k]?.short || k
+                    : rtcStepLabels[k] || k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => {
+                      setOnlyFlagged(false);
+                      selectField(k, true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
+                      st.confirmed
+                        ? "bg-brand-700 border-brand-700 text-white"
+                        : flagged
+                        ? "bg-[#FBE4E1] border-[#E7B0A9] text-[#8E1B10]"
+                        : "bg-white border-brand-border text-brand-900"
+                    } ${isCur ? "ring-2 ring-brand-700/35" : ""}`}
+                  >
+                    <span className="w-[18px] h-[18px] rounded-full bg-brand-900/10 inline-flex items-center justify-center text-[11px]">
+                      {st.confirmed ? "✓" : idx + 1}
+                    </span>
+                    <span>{label}</span>
+                  </button>
+                );
+              })
             )}
+
+            <div className="ml-auto flex items-center gap-3 text-xs text-brand-muted">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlyFlagged}
+                  onChange={(e) => setOnlyFlagged(e.target.checked)}
+                  className="accent-brand-700"
+                />
+                <span>{t.onlyFieldsToCheck}</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={flaggedOpenKeys.length === 0}
+                onClick={() => {
+                  if (flaggedOpenKeys.length > 0) {
+                    selectField(flaggedOpenKeys[0], true);
+                  }
+                }}
+                className="font-medium text-brand-700 hover:underline disabled:opacity-40 disabled:no-underline"
+              >
+                {t.nextFieldToCheck} →
+              </button>
+            </div>
           </div>
 
-          {workspace.document_type === "CADASTRAL_MAP" ? (
-            <div className="space-y-5">
-              {/* Cadastral Accuracy & Boundary Summary */}
-              {workspace.cadastral_map && (
-                <div className="p-3 bg-bhoomi-bg/50 border border-bhoomi-border text-xs space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-bhoomi-dark">
-                    <span>
-                      Boundary Status: {workspace.cadastral_map.boundary_extraction_status} ({parcelsList.length} Parcels)
-                    </span>
-                    <span className="font-mono">
-                      OCR: {((workspace.cadastral_map.ocr_confidence || 0) * 100).toFixed(0)}% | Geometry:{" "}
-                      {((workspace.cadastral_map.geometry_confidence || 0) * 100).toFixed(0)}% | Combined:{" "}
-                      {((workspace.cadastral_map.overall_confidence || 0) * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                  {(workspace.cadastral_map.warnings || []).map((w, idx) => (
-                    <div key={idx} className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 flex items-center space-x-1">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>{w}</span>
+          {/* Scrollable Field Cards */}
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+            {workspace.document_type === "CADASTRAL_MAP" ? (
+              <>
+                {workspace.cadastral_map && (
+                  <div className="bg-white border border-brand-border rounded-[10px] p-4 text-xs space-y-1.5">
+                    <div className="flex flex-wrap justify-between gap-2 font-semibold text-brand-900">
+                      <span>
+                        {workspace.cadastral_map.boundary_extraction_status} ({parcelsList.length})
+                      </span>
+                      <span className="font-mono text-brand-muted">
+                        OCR {Math.round((workspace.cadastral_map.ocr_confidence || 0) * 100)}% ·
+                        Geom {Math.round((workspace.cadastral_map.geometry_confidence || 0) * 100)}%
+                      </span>
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                )}
 
-              {/* Map Jurisdiction Metadata Editor */}
-              <div className="p-4 border border-gray-200 space-y-3">
-                <div className="font-bold text-xs text-bhoomi-dark">Map Metadata & Scale</div>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">District</label>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={cadastralMeta.district}
-                      onChange={(e) => setCadastralMeta((m) => ({ ...m, district: e.target.value }))}
-                      className="w-full p-1.5 border border-gray-300 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.talukLabel}</label>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={cadastralMeta.taluk}
-                      onChange={(e) => setCadastralMeta((m) => ({ ...m, taluk: e.target.value }))}
-                      className="w-full p-1.5 border border-gray-300 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.hobliLabel}</label>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={cadastralMeta.hobli}
-                      onChange={(e) => setCadastralMeta((m) => ({ ...m, hobli: e.target.value }))}
-                      className="w-full p-1.5 border border-gray-300 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">{t.villageLabel}</label>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={cadastralMeta.village}
-                      onChange={(e) => setCadastralMeta((m) => ({ ...m, village: e.target.value }))}
-                      className="w-full p-1.5 border border-gray-300 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">Scale</label>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={cadastralMeta.scale_text}
-                      onChange={(e) => setCadastralMeta((m) => ({ ...m, scale_text: e.target.value }))}
-                      className="w-full p-1.5 border border-gray-300 text-xs"
-                    />
-                  </div>
-                  <div className="flex items-end pb-1.5">
-                    <label className="inline-flex items-center space-x-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        disabled={isLockedByOther}
-                        checked={cadastralMeta.north_arrow_detected}
-                        onChange={(e) => setCadastralMeta((m) => ({ ...m, north_arrow_detected: e.target.checked }))}
-                      />
-                      <span>North Direction Detected</span>
-                    </label>
+                {/* Map Metadata */}
+                <div className="bg-white border border-brand-border rounded-[10px] p-4 space-y-3">
+                  <h3 className="text-sm font-semibold text-brand-900">Map metadata and scale</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    {(
+                      [
+                        ["district", "District"],
+                        ["taluk", t.talukLabel],
+                        ["hobli", t.hobliLabel],
+                        ["village", t.villageLabel],
+                        ["scale_text", "Scale"],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <div key={field}>
+                        <label className="block text-[11px] font-medium text-brand-muted mb-1">
+                          {label}
+                        </label>
+                        <input
+                          type="text"
+                          disabled={isLockedByOther}
+                          value={(cadastralMeta as any)[field]}
+                          onChange={(e) => {
+                            setIsDirty(true);
+                            setCadastralMeta((m) => ({ ...m, [field]: e.target.value }));
+                          }}
+                          className="w-full h-[36px] px-2.5 border border-brand-border rounded-[6px] text-brand-900"
+                        />
+                      </div>
+                    ))}
+                    <div className="flex items-end pb-1.5">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-brand-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={isLockedByOther}
+                          checked={cadastralMeta.north_arrow_detected}
+                          onChange={(e) => {
+                            setIsDirty(true);
+                            setCadastralMeta((m) => ({
+                              ...m,
+                              north_arrow_detected: e.target.checked,
+                            }));
+                          }}
+                        />
+                        <span>North direction detected</span>
+                      </label>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Interactive Parcel List & Geometry Editor */}
-              <div className="p-4 border border-gray-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-xs text-bhoomi-dark">
-                    Extracted Parcels ({parcelsList.length})
-                  </span>
-                  {!isLockedByOther && (
-                    <button
-                      type="button"
-                      onClick={handleAddManualParcel}
-                      className="text-xs font-semibold text-bhoomi-primary hover:text-bhoomi-dark inline-flex items-center space-x-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Parcel</span>
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-2 max-h-64 overflow-y-auto">
-                  {parcelsList.map((p) => {
-                    const isSel = selectedParcelIndex === p.parcel_index;
-                    return (
+                {/* Parcels */}
+                <div className="bg-white border border-brand-border rounded-[10px] p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-brand-900">
+                      Extracted parcels ({parcelsList.length})
+                    </h3>
+                    {!isLockedByOther && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsDirty(true);
+                          const nextIdx =
+                            parcelsList.length > 0
+                              ? Math.max(...parcelsList.map((p) => p.parcel_index)) + 1
+                              : 1;
+                          setParcelsList((prev) => [
+                            ...prev,
+                            {
+                              parcel_index: nextIdx,
+                              survey_number: "",
+                              hissa_number: "",
+                              area_text: "",
+                              area_acres: null,
+                              area_guntas: null,
+                              ocr_confidence: 1.0,
+                              geometry_confidence: 0.0,
+                              is_valid_geometry: false,
+                              validation_notes: "Manually added",
+                              requires_human_review: true,
+                              is_verified: false,
+                            },
+                          ]);
+                          setSelectedParcelIndex(nextIdx);
+                        }}
+                        className="text-xs font-medium text-brand-700 hover:underline inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add parcel</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2 max-h-60 overflow-y-auto">
+                    {parcelsList.map((p) => (
                       <div
                         key={p.parcel_index}
                         onClick={() => setSelectedParcelIndex(p.parcel_index)}
-                        className={`p-2.5 border text-xs cursor-pointer ${
-                          isSel ? "border-bhoomi-primary bg-bhoomi-bg/40" : "border-gray-200 bg-white"
+                        className={`p-2.5 border rounded-[8px] text-xs cursor-pointer ${
+                          selectedParcelIndex === p.parcel_index
+                            ? "border-brand-700 bg-[#FAFDF4]"
+                            : "border-brand-border bg-white"
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="font-bold text-bhoomi-dark">
-                            Parcel #{p.parcel_index}{" "}
-                            {p.is_valid_geometry ? "• Valid Polygon" : "• Boundary Unverified"}
-                          </span>
-                          <span className="font-mono text-[11px] text-gray-600">
-                            OCR {(p.ocr_confidence * 100).toFixed(0)}% | Geom {(p.geometry_confidence * 100).toFixed(0)}%
+                        <div className="flex justify-between font-medium text-brand-900 mb-1.5">
+                          <span>Parcel #{p.parcel_index}</span>
+                          <span className="font-mono text-[11px] text-brand-muted">
+                            OCR {Math.round(p.ocr_confidence * 100)}%
                           </span>
                         </div>
                         <div className="grid grid-cols-3 gap-2">
@@ -946,638 +1447,595 @@ export const VerificationWorkspace: React.FC = () => {
                             disabled={isLockedByOther}
                             placeholder={t.surveyNoLabel}
                             value={p.survey_number || ""}
-                            onChange={(e) => handleParcelEdit(p.parcel_index, { survey_number: e.target.value })}
-                            className="p-1.5 border border-gray-300 text-xs"
+                            onChange={(e) => {
+                              setIsDirty(true);
+                              setParcelsList((prev) =>
+                                prev.map((it) =>
+                                  it.parcel_index === p.parcel_index
+                                    ? { ...it, survey_number: e.target.value }
+                                    : it
+                                )
+                              );
+                            }}
+                            className="p-1.5 border border-brand-border rounded-[6px]"
                           />
                           <input
                             type="text"
                             disabled={isLockedByOther}
                             placeholder={t.hissaNoLabel}
                             value={p.hissa_number || ""}
-                            onChange={(e) => handleParcelEdit(p.parcel_index, { hissa_number: e.target.value })}
-                            className="p-1.5 border border-gray-300 text-xs"
+                            onChange={(e) => {
+                              setIsDirty(true);
+                              setParcelsList((prev) =>
+                                prev.map((it) =>
+                                  it.parcel_index === p.parcel_index
+                                    ? { ...it, hissa_number: e.target.value }
+                                    : it
+                                )
+                              );
+                            }}
+                            className="p-1.5 border border-brand-border rounded-[6px]"
                           />
                           <input
                             type="text"
                             disabled={isLockedByOther}
-                            placeholder="Area (e.g. 2A 15G)"
+                            placeholder="Area"
                             value={p.area_text || ""}
-                            onChange={(e) => handleParcelEdit(p.parcel_index, { area_text: e.target.value })}
-                            className="p-1.5 border border-gray-300 text-xs"
+                            onChange={(e) => {
+                              setIsDirty(true);
+                              setParcelsList((prev) =>
+                                prev.map((it) =>
+                                  it.parcel_index === p.parcel_index
+                                    ? { ...it, area_text: e.target.value }
+                                    : it
+                                )
+                              );
+                            }}
+                            className="p-1.5 border border-brand-border rounded-[6px]"
                           />
                         </div>
-                        {p.validation_notes && (
-                          <div className="text-[10px] text-gray-500 mt-1">{p.validation_notes}</div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 6 Mandatory Cadastral Review Field Groups */}
-              {[
-                { key: "cadastral_location", label: "1. Jurisdiction / Location (ಜಿಲ್ಲೆ / ತಾಲ್ಲೂಕು / ಹೋಬಳಿ / ಗ್ರಾಮ)" },
-                { key: "survey_numbers", label: "2. Survey & Hissa Numbers (ಸರ್ವೆ ಮತ್ತು ಹಿಸ್ಸಾ ಸಂಖ್ಯೆಗಳು)" },
-                { key: "boundaries_geometry", label: "3. Parcel Boundaries & Geometry Validation (ಗಡಿ ರೇಖೆಗಳು)" },
-                { key: "map_extent_area", label: "4. Parcel Area / Extent (ವಿಸ್ತೀರ್ಣ)" },
-                { key: "geo_features", label: "5. Roads, Pathways & Water Bodies (ರಸ್ತೆ ಮತ್ತು ಜಲಮೂಲಗಳು)" },
-                { key: "orientation_scale", label: "6. North Direction, Scale & Annotations (ದಿಕ್ಕು ಮತ್ತು ಪ್ರಮಾಣ)" },
-              ].map((grp) => {
-                const fieldObj = workspace.fields.find((f) => f.field_key === grp.key);
-                const stateVal = formFields[grp.key] || { value: "", confirmed: false };
-                return (
-                  <div
-                    key={grp.key}
-                    className={`p-4 border transition-all ${
-                      stateVal.confirmed ? "border-green-400 bg-green-50/20" : "border-gray-200 bg-white shadow-sm"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-bold text-xs text-bhoomi-dark">{grp.label}</span>
-                      <ConfidenceBadge field={fieldObj} threshold={0.50} />
-                    </div>
-                    <input
-                      type="text"
-                      disabled={isLockedByOther}
-                      value={stateVal.value}
-                      onChange={(e) => handleFieldChange(grp.key, e.target.value)}
-                      className="w-full text-xs p-2 border border-gray-300 mb-3 focus:border-bhoomi-primary focus:outline-none"
-                    />
-                    <ConfirmationToggle
-                      confirmed={stateVal.confirmed}
-                      onToggle={() => toggleConfirm(grp.key)}
-                      disabled={isLockedByOther}
-                      t={t}
-                    />
-                  </div>
-                );
-              })}
-
-              {/* RTC <-> Cadastral Map Integration & Comparison */}
-              <div className="p-4 border border-bhoomi-border bg-bhoomi-bg/30 space-y-3">
-                <div className="flex items-center space-x-2 font-bold text-xs text-bhoomi-dark">
-                  <GitCompare className="w-4 h-4 text-bhoomi-primary" />
-                  <span>{t.rtcComparisonTitle}</span>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <select
-                    value={selectedRtcId}
-                    onChange={(e) => setSelectedRtcId(e.target.value)}
-                    className="flex-1 text-xs p-2 border border-gray-300 bg-white"
-                  >
-                    {rtcCandidates.length === 0 ? (
-                      <option value="">No processed RTC documents available</option>
-                    ) : (
-                      rtcCandidates.map((c) => (
-                        <option key={c.document_id} value={c.document_id}>
-                          {c.original_filename} — Sy.{c.survey_number || "?"} ({c.village || "Unknown Village"})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!selectedRtcId || isComparing}
-                    onClick={handleCompareWithRtc}
-                    className="px-3 py-2 text-xs font-semibold bg-bhoomi-primary text-white hover:bg-bhoomi-dark disabled:opacity-50"
-                  >
-                    {isComparing ? "Comparing..." : t.compareWithRtcBtn}
-                  </button>
-                </div>
-
-                {comparisonResult && (
-                  <div className="p-3 bg-white border border-gray-200 text-xs space-y-1.5">
-                    <div className="flex items-center justify-between font-bold">
-                      <span>Match Status: {comparisonResult.match_status}</span>
-                      <span className="font-mono">
-                        Confidence: {(comparisonResult.match_confidence * 100).toFixed(0)}%
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-700">
-                      RTC: Sy.{comparisonResult.rtc_summary?.survey_number || "?"} /{" "}
-                      {comparisonResult.rtc_summary?.hissa_number || "—"} • Village:{" "}
-                      {comparisonResult.rtc_summary?.village || "—"} • Extent:{" "}
-                      {comparisonResult.rtc_summary?.total_acres ?? 0}A {comparisonResult.rtc_summary?.total_guntas ?? 0}G
-                    </div>
-                    {(comparisonResult.mismatches || []).map((m: string, idx: number) => (
-                      <div key={idx} className="text-[11px] text-red-700 bg-red-50 border border-red-200 px-2 py-1">
-                        Mismatch: {m}
-                      </div>
-                    ))}
-                    {(comparisonResult.warnings || []).map((w: string, idx: number) => (
-                      <div key={idx} className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1">
-                        Note: {w}
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-            </div>
-          ) : workspace.document_type === "AGREEMENT_OF_SALE" ? (
-            <div className="space-y-5">
-              {/* Confidence & Land Record Association Summary */}
-              {workspace.agreement_of_sale && (
-                <div className="p-3 bg-bhoomi-bg/50 border border-bhoomi-border text-xs space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-bhoomi-dark">
-                    <span>Agreement of Sale Extraction (14 Fields)</span>
-                    <span className="font-mono">
-                      Overall Confidence: {((workspace.agreement_of_sale.overall_confidence || 0) * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                  {workspace.agreement_of_sale.match_notes && (
+                </div>
+
+                {/* 6 Cadastral Field Groups */}
+                {CADASTRAL_FIELD_ORDER.map((k, idx) => {
+                  const st = formFields[k] || { value: "", confirmed: false, notOnDoc: false };
+                  if (onlyFlagged && (!isFieldFlagged(k) || st.confirmed)) return null;
+                  const fMeta = workspace.fields.find((f) => f.field_key === k);
+                  const readVal = fMeta?.normalized_value || fMeta?.extracted_value || null;
+                  const disabled = isLockedByOther || st.confirmed;
+                  return (
                     <div
-                      className={`text-[11px] px-2 py-1 border ${
-                        workspace.agreement_of_sale.matched_rtc_record_id ||
-                        workspace.agreement_of_sale.matched_cadastral_parcel_id
-                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                          : "bg-white border-bhoomi-border text-gray-600"
+                      key={k}
+                      ref={(el) => {
+                        cardRefs.current[k] = el;
+                      }}
+                      onClick={() => selectField(k, false)}
+                      className={`bg-white rounded-[10px] p-4 border transition-colors ${
+                        focusedFieldKey === k
+                          ? "border-brand-700 shadow-[0_0_0_2px_rgba(38,98,16,0.12)]"
+                          : "border-brand-border"
                       }`}
                     >
-                      Database Link: {workspace.agreement_of_sale.match_notes}
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <h3 className="text-sm font-semibold text-brand-900">
+                          {idx + 1}. {cadastralLabels[k]?.full || k}
+                        </h3>
+                        {renderConfidencePill(fMeta)}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                            {t.readFromDocLabel}
+                          </div>
+                          <div className="min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-[#F9FBF3] text-[13px] text-brand-900">
+                            {readVal || <span className="italic text-brand-muted">{t.nothingWasRead}</span>}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                            {t.verifiedValueLabel}
+                          </div>
+                          <input
+                            type="text"
+                            disabled={disabled}
+                            value={st.value}
+                            onChange={(e) => updateFieldValue(k, e.target.value)}
+                            className="w-full min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                          />
+                        </div>
+                      </div>
+                      {renderCardActions(k, st)}
+                    </div>
+                  );
+                })}
+
+                {/* RTC Comparison */}
+                <div className="bg-white border border-brand-border rounded-[10px] p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-brand-900">
+                    <GitCompare className="w-4 h-4 text-brand-700" />
+                    <span>{t.rtcComparisonTitle}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={selectedRtcId}
+                      onChange={(e) => setSelectedRtcId(e.target.value)}
+                      className="flex-1 min-w-[200px] h-[38px] px-3 border border-brand-border rounded-[6px] text-xs text-brand-900 bg-white"
+                    >
+                      {rtcCandidates.length === 0 ? (
+                        <option value="">No processed RTC documents available</option>
+                      ) : (
+                        rtcCandidates.map((c) => (
+                          <option key={c.document_id} value={c.document_id}>
+                            {c.original_filename} — Sy.{c.survey_number || "?"} ({c.village || "—"})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedRtcId || isComparing}
+                      onClick={handleCompareWithRtc}
+                      className="h-[38px] px-4 rounded-[6px] bg-brand-700 hover:bg-brand-900 text-white text-xs font-medium disabled:opacity-50"
+                    >
+                      {isComparing ? "..." : t.compareWithRtcBtn}
+                    </button>
+                  </div>
+                  {comparisonResult && (
+                    <div className="p-3 bg-[#F9FBF3] border border-brand-border rounded-[8px] text-xs space-y-1.5">
+                      <div className="flex justify-between font-semibold text-brand-900">
+                        <span>{comparisonResult.match_status}</span>
+                        <span>{Math.round(comparisonResult.match_confidence * 100)}%</span>
+                      </div>
+                      {(comparisonResult.mismatches || []).map((m: string, idx: number) => (
+                        <div key={idx} className="text-[#8E1B10] bg-[#FBE4E1] px-2 py-1 rounded">
+                          {m}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
-              )}
+              </>
+            ) : workspace.document_type === "AGREEMENT_OF_SALE" ? (
+              <>
+                {workspace.agreement_of_sale?.match_notes && (
+                  <div className="bg-white border border-brand-border rounded-[10px] p-3.5 text-xs text-brand-900">
+                    {workspace.agreement_of_sale.match_notes}
+                  </div>
+                )}
 
-              {[
-                {
-                  category: "e-Stamp Details",
-                  items: [
-                    { key: "certificate_number", label: "Certificate Number", placeholder: "e.g. IN-KA300478108434791" },
-                    { key: "certificate_issue_date", label: "Certificate Issued Date", placeholder: "e.g. 10-Nov-2010 10:50 AM" },
-                    { key: "account_reference", label: "Account Reference", placeholder: "e.g. NONACC (FI)/..." },
-                    { key: "unique_document_reference", label: "Unique Document Reference", placeholder: "e.g. SUBIN-KA..." },
-                    { key: "purchased_by", label: "Purchased By", placeholder: "Purchaser of e-Stamp" },
-                    { key: "description_of_document", label: "Description of Document", placeholder: "e.g. Article 12 Bond" },
-                    { key: "description", label: "Description", placeholder: "e.g. AGREEMENT" },
-                    { key: "consideration_price", label: "Consideration Price (Rs.)", placeholder: "e.g. Rs. 0 (Zero)" },
-                    { key: "seller_name", label: "Seller", placeholder: "Mapped from First Party" },
-                    { key: "buyer_name", label: "Buyer", placeholder: "Mapped from Second Party" },
-                    { key: "stamp_duty_paid_by", label: "Stamp Duty Paid By", placeholder: "Name of stamp duty payer" },
-                    { key: "stamp_duty_amount", label: "Stamp Duty Amount (Rs.)", placeholder: "e.g. Rs. 200 (Two Hundred only)" },
-                  ],
-                },
-                {
-                  category: "Agreement Details",
-                  items: [
-                    { key: "agreement_type", label: "Agreement Type", placeholder: "e.g. Agreement of Sale" },
-                    { key: "agreement_date", label: "Agreement Date", placeholder: "e.g. 16 November 2010" },
-                  ],
-                },
-              ].map((section) => (
-                <div key={section.category} className="space-y-2.5">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-bhoomi-secondary border-b border-bhoomi-border pb-1">
-                    {section.category}
-                  </h4>
-                  {section.items.map((item) => {
-                    const fMeta = workspace.fields.find((f) => f.field_key === item.key);
-                    const state = formFields[item.key] || { value: "", confirmed: false };
-                    return (
-                      <div
-                        key={item.key}
-                        onFocus={() => setFocusedFieldKey(item.key)}
-                        className={`p-3.5 border rounded transition-all ${
-                          state.confirmed
-                            ? "border-green-400 bg-green-50/20"
-                            : "border-gray-200 bg-white shadow-sm"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="font-bold text-xs text-bhoomi-dark">{item.label}</span>
-                          <ConfidenceBadge field={fMeta} threshold={0.5} />
+                {AGREEMENT_SECTIONS.map((sec) => (
+                  <div key={sec.id} className="space-y-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-brand-muted px-1">
+                      {sec.title}
+                    </h4>
+                    {sec.items.map((item, idx) => {
+                      const st = formFields[item.key] || {
+                        value: "",
+                        confirmed: false,
+                        notOnDoc: false,
+                      };
+                      if (onlyFlagged && (!isFieldFlagged(item.key) || st.confirmed)) return null;
+                      const fMeta = workspace.fields.find((f) => f.field_key === item.key);
+                      const readVal = fMeta?.normalized_value || fMeta?.extracted_value || null;
+                      const disabled = isLockedByOther || st.confirmed;
+                      return (
+                        <div
+                          key={item.key}
+                          ref={(el) => {
+                            cardRefs.current[item.key] = el;
+                          }}
+                          onClick={() => selectField(item.key, false)}
+                          className={`bg-white rounded-[10px] p-4 border transition-colors ${
+                            focusedFieldKey === item.key
+                              ? "border-brand-700 shadow-[0_0_0_2px_rgba(38,98,16,0.12)]"
+                              : "border-brand-border"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-3">
+                            <h3 className="text-sm font-semibold text-brand-900">
+                              {idx + 1}. {item.label}
+                            </h3>
+                            {renderConfidencePill(fMeta)}
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            <div>
+                              <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                                {t.readFromDocLabel}
+                              </div>
+                              <div className="min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-[#F9FBF3] text-[13px] text-brand-900 break-words">
+                                {readVal || (
+                                  <span className="italic text-brand-muted">{t.nothingWasRead}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                                {t.verifiedValueLabel}
+                              </div>
+                              <input
+                                type="text"
+                                disabled={disabled}
+                                placeholder={item.placeholder}
+                                value={st.value}
+                                onChange={(e) => updateFieldValue(item.key, e.target.value)}
+                                className="w-full min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                              />
+                            </div>
+                          </div>
+                          {renderCardActions(item.key, st)}
                         </div>
-                        <div className="text-[11px] text-gray-500 mb-2 font-mono">
-                          {t.originalOcrVal}: {fMeta?.extracted_value || "—"}
-                        </div>
-                        <input
-                          type="text"
-                          disabled={isLockedByOther}
-                          placeholder={item.placeholder}
-                          value={state.value}
-                          onChange={(e) => handleFieldChange(item.key, e.target.value)}
-                          className="w-full text-xs p-2 border border-gray-300 rounded mb-2 focus:border-bhoomi-primary focus:outline-none"
-                        />
-                        <ConfirmationToggle
-                          confirmed={state.confirmed}
-                          onToggle={() => toggleConfirm(item.key)}
-                          disabled={isLockedByOther}
-                          t={t}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <>
-
-          {/* Group 1: Survey and Hissa Number */}
-          <div
-            onFocus={() => setFocusedFieldKey("survey_hissa")}
-            className={`p-4 border rounded transition-all ${
-              formFields.survey_hissa?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                1. {t.surveyNoLabel} & {t.hissaNoLabel} (ಸರ್ವೆ ಮತ್ತು ಹಿಸ್ಸಾ ಸಂಖ್ಯೆ)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "survey_hissa")} />
-            </div>
-
-            <div className="text-[11px] text-gray-500 mb-2 font-mono">
-              {t.originalOcrVal}: {workspace.fields.find((f) => f.field_key === "survey_hissa")?.extracted_value || "null"}
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 mb-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-700 mb-1">
-                  Normalized Value
-                </label>
-                <input
-                  type="text"
-                  disabled={isLockedByOther}
-                  value={formFields.survey_hissa?.value || ""}
-                  onChange={(e) => handleFieldChange("survey_hissa", e.target.value)}
-                  className="w-full text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.survey_hissa?.confirmed || false}
-              onToggle={() => toggleConfirm("survey_hissa")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-
-          {/* Group 2: Landowners (Child Table Support) */}
-          <div
-            onFocus={() => setFocusedFieldKey("landowners")}
-            className={`p-4 border rounded transition-all ${
-              formFields.landowners?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                2. {t.ownerNameLabel} (ಮಾಲೀಕರ ಹೆಸರುಗಳು)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "landowners")} />
-            </div>
-
-            <div className="space-y-2 mb-3">
-              {landownersList.map((owner, idx) => (
-                <div key={idx} className="flex items-center space-x-2">
-                  <input
-                    type="text"
-                    disabled={isLockedByOther}
-                    placeholder="Enter owner name"
-                    value={owner.owner_name}
-                    onChange={(e) => handleOwnerChange(idx, e.target.value)}
-                    className="flex-1 text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-                  />
-                  {!isLockedByOther && landownersList.length > 1 && (
-                    <button
-                      onClick={() => handleRemoveOwner(idx)}
-                      className="p-1.5 text-red-500 hover:bg-red-50 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
-
-              {!isLockedByOther && (
-                <button
-                  onClick={handleAddOwner}
-                  className="text-xs font-semibold text-bhoomi-primary hover:text-bhoomi-dark inline-flex items-center space-x-1 mt-1"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t.addOwner}</span>
-                </button>
-              )}
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.landowners?.confirmed || false}
-              onToggle={() => toggleConfirm("landowners")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-
-          {/* Group 3: Total Land Extent (Acres and Guntas) */}
-          <div
-            onFocus={() => setFocusedFieldKey("land_extent")}
-            className={`p-4 border rounded transition-all ${
-              formFields.land_extent?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                3. Total Land Extent (ಒಟ್ಟು ಜಮೀನಿನ ವಿಸ್ತೀರ್ಣ)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "land_extent")} />
-            </div>
-
-            <div className="text-[11px] text-gray-500 mb-2 font-mono">
-              {t.originalOcrVal}: {workspace.fields.find((f) => f.field_key === "land_extent")?.extracted_value || "null"}
-            </div>
-
-            <div className="mb-3">
-              <label className="block text-[11px] font-semibold text-gray-700 mb-1">
-                Extent (Acres / Guntas)
-              </label>
-              <input
-                type="text"
-                disabled={isLockedByOther}
-                value={formFields.land_extent?.value || ""}
-                onChange={(e) => handleFieldChange("land_extent", e.target.value)}
-                className="w-full text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-              />
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.land_extent?.confirmed || false}
-              onToggle={() => toggleConfirm("land_extent")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-
-          {/* Group 4: Village / Hobli / Taluk */}
-          <div
-            onFocus={() => setFocusedFieldKey("location")}
-            className={`p-4 border rounded transition-all ${
-              formFields.location?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                4. Location (ಗ್ರಾಮ / ಹೋಬಳಿ / ತಾಲ್ಲೂಕು)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "location")} />
-            </div>
-
-            <div className="mb-3">
-              <label className="block text-[11px] font-semibold text-gray-700 mb-1">
-                Location Details
-              </label>
-              <input
-                type="text"
-                disabled={isLockedByOther}
-                value={formFields.location?.value || ""}
-                onChange={(e) => handleFieldChange("location", e.target.value)}
-                className="w-full text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-              />
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.location?.confirmed || false}
-              onToggle={() => toggleConfirm("location")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-
-          {/* Group 5: Mutation Number */}
-          <div
-            onFocus={() => setFocusedFieldKey("mutation_number")}
-            className={`p-4 border rounded transition-all ${
-              formFields.mutation_number?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                5. {t.mutationNoLabel} (ಮ್ಯುಟೇಶನ್ ಸಂಖ್ಯೆ)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "mutation_number")} />
-            </div>
-
-            <div className="mb-3">
-              <label className="block text-[11px] font-semibold text-gray-700 mb-1">
-                Mutation / MR Number (Optional, null if none)
-              </label>
-              <input
-                type="text"
-                disabled={isLockedByOther}
-                placeholder="e.g. MR-45/2023 or leave empty"
-                value={formFields.mutation_number?.value || ""}
-                onChange={(e) => handleFieldChange("mutation_number", e.target.value)}
-                className="w-full text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-              />
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.mutation_number?.confirmed || false}
-              onToggle={() => toggleConfirm("mutation_number")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-
-          {/* Group 6: Crops (Child Table Support) */}
-          <div
-            onFocus={() => setFocusedFieldKey("crops")}
-            className={`p-4 border rounded transition-all ${
-              formFields.crops?.confirmed
-                ? "border-green-400 bg-green-50/20"
-                : "border-gray-200 bg-white shadow-sm"
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-xs text-bhoomi-dark">
-                6. {t.cropNameLabel} & Area (ಬೆಳೆಯ ಹೆಸರು & ವಿಸ್ತೀರ್ಣ)
-              </span>
-              <ConfidenceBadge field={workspace.fields.find((f) => f.field_key === "crops")} />
-            </div>
-
-            <div className="space-y-2 mb-3">
-              {cropsList.map((crop, idx) => (
-                <div key={idx} className="flex items-center space-x-2">
-                  <input
-                    type="text"
-                    disabled={isLockedByOther}
-                    placeholder="Crop name (e.g. Ragi, Paddy)"
-                    value={crop.crop_name}
-                    onChange={(e) => handleCropChange(idx, e.target.value)}
-                    className="flex-1 text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-                  />
-                  <input
-                    type="number"
-                    disabled={isLockedByOther}
-                    placeholder="Acres"
-                    value={crop.cultivated_acres ?? ""}
-                    onChange={(e) => handleCropChange(idx, crop.crop_name, e.target.value, undefined)}
-                    className="w-20 text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-                  />
-                  <input
-                    type="number"
-                    disabled={isLockedByOther}
-                    placeholder="Guntas"
-                    value={crop.cultivated_guntas ?? ""}
-                    onChange={(e) => handleCropChange(idx, crop.crop_name, undefined, e.target.value)}
-                    className="w-20 text-xs p-2 border border-gray-300 rounded focus:border-bhoomi-primary focus:outline-none"
-                  />
-                  {!isLockedByOther && cropsList.length > 1 && (
-                    <button
-                      onClick={() => handleRemoveCrop(idx)}
-                      className="p-1.5 text-red-500 hover:bg-red-50 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
-
-              {!isLockedByOther && (
-                <button
-                  onClick={handleAddCrop}
-                  className="text-xs font-semibold text-bhoomi-primary hover:text-bhoomi-dark inline-flex items-center space-x-1 mt-1"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t.addCrop}</span>
-                </button>
-              )}
-            </div>
-
-            <ConfirmationToggle
-              confirmed={formFields.crops?.confirmed || false}
-              onToggle={() => toggleConfirm("crops")}
-              disabled={isLockedByOther}
-              t={t}
-            />
-          </div>
-            </>
-          )}
-
-          {/* Verification Audit History */}
-          {workspace.verification_history.length > 0 && (
-            <div className="pt-6 border-t border-gray-200">
-              <h4 className="text-xs font-bold text-gray-600 uppercase tracking-wider mb-2 flex items-center space-x-1">
-                <History className="w-3.5 h-3.5" />
-                <span>Verification History</span>
-              </h4>
-              <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                {workspace.verification_history.map((h) => (
-                  <div key={h.id} className="text-[11px] p-2 bg-gray-50 border border-gray-100 rounded">
-                    <span className="font-semibold text-gray-800">{h.action}</span> by {h.verifier_name} at{" "}
-                    {new Date(h.created_at).toLocaleTimeString()}
-                    {h.remarks && <p className="text-gray-500 italic mt-0.5">Remarks: {h.remarks}</p>}
+                      );
+                    })}
                   </div>
                 ))}
-              </div>
-            </div>
-          )}
+              </>
+            ) : (
+              /* Standard RTC 6 Field Cards */
+              RTC_FIELD_ORDER.map((key, idx) => {
+                const st = formFields[key] || { value: "", confirmed: false, notOnDoc: false };
+                if (onlyFlagged && (!isFieldFlagged(key) || st.confirmed)) return null;
+                const fMeta = workspace.fields.find((f) => f.field_key === key);
+                const readVal = fMeta?.normalized_value || fMeta?.extracted_value || null;
+                const disabled = isLockedByOther || st.confirmed;
+
+                return (
+                  <div
+                    key={key}
+                    ref={(el) => {
+                      cardRefs.current[key] = el;
+                    }}
+                    onClick={() => selectField(key, false)}
+                    className={`bg-white rounded-[10px] p-4 border transition-colors ${
+                      focusedFieldKey === key
+                        ? "border-brand-700 shadow-[0_0_0_2px_rgba(38,98,16,0.12)]"
+                        : "border-brand-border"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <h3 className="text-sm font-semibold text-brand-900">
+                        {idx + 1}. {rtcCardTitles[key]}
+                      </h3>
+                      {renderConfidencePill(fMeta)}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      <div>
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                          {t.readFromDocLabel}
+                        </div>
+                        <div className="min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-[#F9FBF3] text-[13px] text-brand-900 break-words">
+                          {readVal || (
+                            <span className="italic text-brand-muted">{t.nothingWasRead}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-brand-muted mb-1">
+                          {t.verifiedValueLabel}
+                        </div>
+
+                        {key === "landowners" ? (
+                          <div className="space-y-1.5">
+                            {landownersList.map((owner, oIdx) => (
+                              <input
+                                key={oIdx}
+                                type="text"
+                                disabled={disabled}
+                                placeholder={t.ownerNameLabel}
+                                value={owner.owner_name}
+                                onChange={(e) => {
+                                  const next = landownersList.map((row, j) =>
+                                    j === oIdx ? { ...row, owner_name: e.target.value } : row
+                                  );
+                                  setLandownersList(next);
+                                  updateFieldValue(
+                                    "landowners",
+                                    next.map((r) => r.owner_name.trim()).filter(Boolean).join("; ")
+                                  );
+                                }}
+                                className="w-full min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                              />
+                            ))}
+                            {!disabled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setIsDirty(true);
+                                  setLandownersList((prev) => [
+                                    ...prev,
+                                    { owner_name: "", sequence_no: prev.length + 1 },
+                                  ]);
+                                }}
+                                className="text-xs font-medium text-brand-700 hover:underline pt-0.5"
+                              >
+                                {t.addAnotherOwnerBtn}
+                              </button>
+                            )}
+                          </div>
+                        ) : key === "location" ? (
+                          <div className="grid grid-cols-3 gap-2">
+                            {(
+                              [
+                                [0, t.villageLabel],
+                                [1, t.hobliLabel],
+                                [2, t.talukLabel],
+                              ] as const
+                            ).map(([pos, ph]) => (
+                              <input
+                                key={pos}
+                                type="text"
+                                disabled={disabled}
+                                placeholder={ph}
+                                value={locationParts[pos]}
+                                onChange={(e) => {
+                                  const nextParts: [string, string, string] = [...locationParts] as [
+                                    string,
+                                    string,
+                                    string,
+                                  ];
+                                  nextParts[pos] = e.target.value;
+                                  setLocationParts(nextParts);
+                                  updateFieldValue(
+                                    "location",
+                                    nextParts.map((s) => s.trim()).filter(Boolean).join(", ")
+                                  );
+                                }}
+                                className="w-full min-h-[38px] px-2.5 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                              />
+                            ))}
+                          </div>
+                        ) : key === "crops" ? (
+                          <div className="space-y-1.5">
+                            {cropsList.map((crop, cIdx) => (
+                              <div key={cIdx} className="grid grid-cols-[2fr_1fr_1fr] gap-2">
+                                <input
+                                  type="text"
+                                  disabled={disabled}
+                                  placeholder={t.cropNameLabel}
+                                  value={crop.crop_name}
+                                  onChange={(e) => {
+                                    const next = cropsList.map((r, j) =>
+                                      j === cIdx ? { ...r, crop_name: e.target.value } : r
+                                    );
+                                    setCropsList(next);
+                                    updateFieldValue(
+                                      "crops",
+                                      next.map((r) => r.crop_name.trim()).filter(Boolean).join("; ")
+                                    );
+                                  }}
+                                  className="min-h-[38px] px-2.5 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                                />
+                                <input
+                                  type="text"
+                                  disabled={disabled}
+                                  placeholder={t.acresLabel}
+                                  value={
+                                    crop.cultivated_acres !== null &&
+                                    crop.cultivated_acres !== undefined
+                                      ? String(crop.cultivated_acres)
+                                      : ""
+                                  }
+                                  onChange={(e) => {
+                                    setIsDirty(true);
+                                    const val = e.target.value;
+                                    setCropsList((prev) =>
+                                      prev.map((r, j) =>
+                                        j === cIdx
+                                          ? {
+                                              ...r,
+                                              cultivated_acres: val ? parseFloat(val) : null,
+                                            }
+                                          : r
+                                      )
+                                    );
+                                  }}
+                                  className="min-h-[38px] px-2.5 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                                />
+                                <input
+                                  type="text"
+                                  disabled={disabled}
+                                  placeholder={t.guntasLabel}
+                                  value={
+                                    crop.cultivated_guntas !== null &&
+                                    crop.cultivated_guntas !== undefined
+                                      ? String(crop.cultivated_guntas)
+                                      : ""
+                                  }
+                                  onChange={(e) => {
+                                    setIsDirty(true);
+                                    const val = e.target.value;
+                                    setCropsList((prev) =>
+                                      prev.map((r, j) =>
+                                        j === cIdx
+                                          ? {
+                                              ...r,
+                                              cultivated_guntas: val ? parseFloat(val) : null,
+                                            }
+                                          : r
+                                      )
+                                    );
+                                  }}
+                                  className="min-h-[38px] px-2.5 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                                />
+                              </div>
+                            ))}
+                            {!disabled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setIsDirty(true);
+                                  setCropsList((prev) => [...prev, { crop_name: "" }]);
+                                }}
+                                className="text-xs font-medium text-brand-700 hover:underline pt-0.5"
+                              >
+                                {t.addAnotherCropBtn}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <input
+                            type="text"
+                            disabled={disabled}
+                            placeholder={
+                              key === "survey_hissa"
+                                ? t.placeholderSurveyHissa
+                                : key === "land_extent"
+                                ? t.placeholderAcresGuntas
+                                : t.placeholderMutation
+                            }
+                            value={st.value}
+                            onChange={(e) => updateFieldValue(key, e.target.value)}
+                            className="w-full min-h-[38px] px-3 py-2 rounded-[6px] border border-brand-border bg-white text-[13px] text-brand-900 disabled:bg-[#F5F8EC] disabled:text-brand-muted"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {renderCardActions(key, st)}
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Return for Reprocessing Modal */}
-      {isReturnModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded max-w-md w-full p-6 shadow-xl border border-bhoomi-border">
-            <h3 className="text-sm font-bold text-bhoomi-dark mb-2">
-              {t.modalReturnTitle}
-            </h3>
-            <p className="text-xs text-gray-600 mb-4">
-              {t.returnHelpText}
+      {/* Bottom Sticky Action Bar */}
+      <footer className="h-[58px] bg-white border-t border-brand-border px-5 flex items-center gap-3 shrink-0 z-10">
+        <div className="flex-1 text-[13px] text-brand-muted truncate">
+          <b className="font-semibold text-brand-900">
+            {t.reviewedOfTotal
+              .replace("{done}", String(doneCount))
+              .replace("{total}", String(totalRequired))}
+          </b>
+          {" · "}
+          {flaggedOpenKeys.length > 0 ? (
+            <span className="text-[#8E1B10] font-medium">
+              {t.flaggedOpenCount.replace("{n}", String(flaggedOpenKeys.length))}
+            </span>
+          ) : (
+            <span>{t.noFlaggedOpen}</span>
+          )}
+          {isDirty ? (
+            <span className="text-[#7A5200] font-medium"> · {t.unsavedChangesLabel}</span>
+          ) : lastSavedTime ? (
+            <span> · {t.savedAtLabel.replace("{time}", lastSavedTime)}</span>
+          ) : null}
+        </div>
+
+        <button
+          type="button"
+          disabled={isLockedByOther || isSubmitting}
+          onClick={handleSaveDraft}
+          className="border border-brand-border bg-white hover:border-brand-500 rounded-[6px] px-4 py-2 text-[13px] font-medium text-brand-900 disabled:opacity-50"
+        >
+          {t.btnSaveDraft}
+        </button>
+
+        <button
+          type="button"
+          disabled={!allDone || isLockedByOther || isSubmitting}
+          title={!allDone ? t.submitDisabledHint : ""}
+          onClick={handleSubmitVerification}
+          className="bg-brand-700 hover:bg-brand-900 text-white rounded-[6px] px-4 py-2 text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+        >
+          {t.btnSubmitVerification}
+        </button>
+      </footer>
+
+      {/* Send Back Modal */}
+      {sendModalMode && (
+        <div className="fixed inset-0 bg-[#063B00]/45 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-[12px] border border-brand-border max-w-[440px] w-full p-6 shadow-xl">
+            <h2 className="text-lg font-semibold text-brand-900">
+              {sendModalMode === "clearer" ? t.menuClearerScan : t.menuReturnOcr}
+            </h2>
+            <p className="mt-2 text-sm text-brand-muted leading-relaxed">
+              {sendModalMode === "clearer" ? t.dlgClearerDesc : t.dlgReturnDesc}
             </p>
+
+            <div className="mt-3.5 flex flex-wrap gap-1.5">
+              {(sendModalMode === "clearer"
+                ? [
+                    { key: "Blurry or unreadable", label: t.reasonBlurry },
+                    { key: "Page cut off", label: t.reasonCutOff },
+                    { key: "Wrong document type", label: t.reasonWrongType },
+                    { key: "Other", label: t.reasonOther },
+                  ]
+                : [
+                    { key: t.reasonRotated, label: t.reasonRotated },
+                    { key: t.reasonPoorText, label: t.reasonPoorText },
+                    { key: t.reasonMissingFields, label: t.reasonMissingFields },
+                    { key: t.reasonOther, label: t.reasonOther },
+                  ]
+              ).map((chip) => {
+                const active = modalReason === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => {
+                      setModalReason(chip.key);
+                      if (!modalRemarks.trim()) {
+                        setModalRemarks(chip.label);
+                      }
+                    }}
+                    className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
+                      active
+                        ? "bg-brand-900 border-brand-900 text-white"
+                        : "bg-white border-brand-border text-brand-900 hover:border-brand-500"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
 
             <textarea
               rows={3}
-              placeholder={t.remarksPlaceholder}
-              value={returnRemarks}
-              onChange={(e) => setReturnRemarks(e.target.value)}
-              className="w-full text-xs p-2 border border-gray-300 rounded mb-4 focus:border-bhoomi-primary focus:outline-none"
+              value={modalRemarks}
+              onChange={(e) => setModalRemarks(e.target.value)}
+              placeholder={t.remarksRequiredPlaceholder}
+              className="mt-3 w-full border border-brand-border rounded-[8px] p-3 text-sm text-brand-900 focus:outline-none focus:border-brand-500"
             />
 
-            <div className="flex justify-end space-x-2">
+            <div className="mt-4 flex justify-end gap-2">
               <button
-                onClick={() => setIsReturnModalOpen(false)}
-                className="px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded"
+                type="button"
+                onClick={() => setSendModalMode(null)}
+                className="border border-brand-border bg-white rounded-[6px] px-4 py-2 text-sm font-medium text-brand-900"
               >
                 {t.btnCancel}
               </button>
               <button
-                onClick={handleReturnSubmit}
-                disabled={isSubmitting || !returnRemarks.trim()}
-                className="px-4 py-1.5 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded disabled:opacity-50"
+                type="button"
+                disabled={isSubmitting || modalRemarks.trim().length < 3}
+                onClick={handleSendBackConfirm}
+                className="bg-brand-700 hover:bg-brand-900 text-white rounded-[6px] px-4 py-2 text-sm font-medium disabled:opacity-45"
               >
-                {t.btnConfirmReturn}
+                {sendModalMode === "clearer" ? t.btnSendRequestAction : t.btnReturnDocAction}
               </button>
             </div>
           </div>
         </div>
       )}
-    </div>
-  );
-};
 
-// Helper component for Confidence Badge
-const ConfidenceBadge: React.FC<{ field?: DocumentFieldDetail; threshold?: number }> = ({
-  field,
-  threshold = 0.4,
-}) => {
-  if (!field) return null;
-  const isLow = field.ocr_confidence < threshold || field.requires_human_review;
-
-  return (
-    <div className="flex items-center space-x-1.5">
-      {isLow && (
-        <span className="inline-flex items-center text-[10px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded border border-red-200">
-          <AlertTriangle className="w-3 h-3 mr-0.5" />
-          &lt;{(threshold * 100).toFixed(0)}% Review
-        </span>
+      {/* Toast */}
+      {toastMsg && (
+        <div
+          role="status"
+          className="fixed bottom-20 right-6 bg-brand-900 text-white px-4 py-2.5 rounded-[8px] text-[13px] font-medium shadow-lg z-50"
+        >
+          {toastMsg}
+        </div>
       )}
-      <span
-        className={`font-mono text-[11px] px-1.5 py-0.2 rounded font-semibold ${
-          !isLow ? "bg-green-100 text-green-800" : "bg-red-50 text-red-700"
-        }`}
-      >
-        {(field.ocr_confidence * 100).toFixed(0)}%
-      </span>
-    </div>
-  );
-};
-
-// Helper component for Confirmation Toggle
-const ConfirmationToggle: React.FC<{
-  confirmed: boolean;
-  onToggle: () => void;
-  disabled?: boolean;
-  t: any;
-}> = ({ confirmed, onToggle, disabled, t }) => {
-  return (
-    <div className="flex items-center justify-between pt-2 border-t border-gray-100">
-      <span className="text-[11px] text-gray-500">
-        {confirmed ? `✓ ${t.confirmedBadge}` : t.reviewPendingBadge}
-      </span>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onToggle}
-        className={`text-xs font-semibold px-2.5 py-1 rounded transition-colors inline-flex items-center space-x-1 ${
-          confirmed
-            ? "bg-green-600 text-white hover:bg-green-700"
-            : "bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-300"
-        }`}
-      >
-        <CheckCircle className="w-3.5 h-3.5" />
-        <span>{confirmed ? t.confirmedBadge : t.btnConfirmReview}</span>
-      </button>
     </div>
   );
 };
