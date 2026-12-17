@@ -8,7 +8,8 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
-from backend.app.routers import auth, protected_test, documents, analytics, verification, cadastral
+from backend.app.config import settings
+from backend.app.routers import auth, protected_test, documents, analytics, verification, cadastral, admin
 from backend.app.worker import (
     start_background_worker,
     stop_background_worker,
@@ -38,15 +39,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow CORS for frontend dev server (both localhost and 127.0.0.1)
+# Allow CORS for frontend dev server and configured multi-laptop origins
+_allowed_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
+_lan_origin_regex = (
+    r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|\[::1\])(:\d+)?$"
+    if settings.CORS_ALLOW_LAN
+    else None
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=_allowed_origins,
+    allow_origin_regex=_lan_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -77,6 +81,7 @@ app.include_router(documents.router)
 app.include_router(analytics.router)
 app.include_router(verification.router)
 app.include_router(cadastral.router)
+app.include_router(admin.router)
 
 @app.get("/api/health")
 def health_check():

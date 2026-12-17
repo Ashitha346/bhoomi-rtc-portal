@@ -58,10 +58,15 @@ interface WorkspaceData {
   mime_type: string;
   file_size: number;
   uploaded_at: string;
+  uploader_name?: string | null;
   uploaded_by_employee_id?: string | null;
   claimed_at: string | null;
   assigned_verifier_id: string | null;
   assigned_verifier_name: string | null;
+  assigned_verifier_employee_id?: string | null;
+  verified_at?: string | null;
+  verifier_name?: string | null;
+  verifier_employee_id?: string | null;
   processing_status: string;
   verification_status: string;
   page_count: number;
@@ -1006,11 +1011,41 @@ export const VerificationWorkspace: React.FC = () => {
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-brand-muted">{t.colUploadedBy}</span>
-                <b className="font-mono text-brand-900">{workspace.uploaded_by_employee_id || "—"}</b>
+                <b className="text-brand-900 text-right">
+                  {workspace.uploader_name ? (
+                    <>
+                      {workspace.uploader_name}{" "}
+                      {workspace.uploaded_by_employee_id && (
+                        <span className="font-mono font-normal text-brand-muted">
+                          ({workspace.uploaded_by_employee_id})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="font-mono">{workspace.uploaded_by_employee_id || "—"}</span>
+                  )}
+                </b>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-brand-muted">{t.drawerUploadedLabel}</span>
                 <b className="text-brand-900 text-right">{formatDateIST(workspace.uploaded_at, language, true)}</b>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-brand-muted">{t.colAssignedVerifier}</span>
+                <b className="text-brand-900 text-right">
+                  {workspace.assigned_verifier_name ? (
+                    <>
+                      {workspace.assigned_verifier_name}{" "}
+                      {workspace.assigned_verifier_employee_id && (
+                        <span className="font-mono font-normal text-brand-muted">
+                          ({workspace.assigned_verifier_employee_id})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    "—"
+                  )}
+                </b>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-brand-muted">{t.detailsClaimed}</span>
@@ -1018,6 +1053,14 @@ export const VerificationWorkspace: React.FC = () => {
                   {workspace.claimed_at ? formatDateIST(workspace.claimed_at, language, true) : "—"}
                 </b>
               </div>
+              {workspace.verified_at && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-brand-muted">{t.drawerVerifiedLabel}</span>
+                  <b className="text-brand-900 text-right">
+                    {formatDateIST(workspace.verified_at, language, true)}
+                  </b>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -7,6 +7,7 @@ from backend.app.models.base import GUID, generate_uuid
 class EmployeeRole(str, enum.Enum):
     UPLOADER = "UPLOADER"
     VERIFIER = "VERIFIER"
+    ADMIN = "ADMIN"
 
 class EmployeeStatus(str, enum.Enum):
     ACTIVE = "ACTIVE"

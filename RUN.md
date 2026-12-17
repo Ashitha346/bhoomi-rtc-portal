@@ -98,3 +98,12 @@ $env:PYTHONPATH="C:\Users\ashit\Desktop\Bhoomi"
 $env:PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT="False"
 .venv\Scripts\pytest backend/tests/ -v
 ```
+
+---
+
+## 9. Multi-Laptop Shared LAN Deployment
+To allow Uploader and Verifier laptops on the same network to connect to one central backend, PostgreSQL database, and file storage:
+1. Run PostgreSQL and the FastAPI backend (`--host 0.0.0.0 --port 8000`) on the central host machine.
+2. Run the frontend (`npm run dev`, already bound to `0.0.0.0:5173`) on the host machine and open `http://<HOST_LAN_IP>:5173` from client laptops (or set `VITE_API_BASE_URL=http://<HOST_LAN_IP>:8000/api/v1` in `frontend/.env`).
+3. Ensure Windows Firewall allows inbound TCP traffic on ports `8000` and `5173`.
+4. Add any custom non-LAN origins to `CORS_ORIGINS` in `.env` if needed; private LAN origins (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) are allowed automatically when `CORS_ALLOW_LAN=True`.

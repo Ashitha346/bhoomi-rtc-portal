@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # Display & Analytics Timezone
     APP_TIMEZONE: str = "Asia/Kolkata"
 
+    # Centralized Multi-Laptop CORS configuration
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
+    CORS_ALLOW_LAN: bool = True
+
     model_config = {
         "env_file": str(ENV_FILE) if ENV_FILE.exists() else None,
         "env_file_encoding": "utf-8",

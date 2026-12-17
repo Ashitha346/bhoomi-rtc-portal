@@ -11,19 +11,30 @@ export const Header: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isVerifier = employee?.role === "VERIFIER";
-  const homeTo = isVerifier ? "/verifier/documents" : "/uploader/upload";
-  const roleLabel = isVerifier ? t.verifierRoleLabel : t.uploaderRoleLabel;
-  const navItems = isVerifier
-    ? [
-        { to: "/verifier/documents", label: t.navVerifierQueue },
-        { to: "/verifier/dashboard", label: t.navDashboard },
-        { to: "/verifier/history", label: t.navHistory },
-      ]
-    : [
-        { to: "/uploader/upload", label: t.navUpload },
-        { to: "/uploader/dashboard", label: t.navDashboard },
-        { to: "/uploader/history", label: t.navHistory },
-      ];
+  const isAdmin = employee?.role === "ADMIN";
+  const homeTo = isAdmin
+    ? "/admin/dashboard"
+    : isVerifier
+      ? "/verifier/documents"
+      : "/uploader/upload";
+  const roleLabel = isAdmin
+    ? t.adminRoleLabel
+    : isVerifier
+      ? t.verifierRoleLabel
+      : t.uploaderRoleLabel;
+  const navItems = isAdmin
+    ? [{ to: "/admin/dashboard", label: t.navAdminDashboard }]
+    : isVerifier
+      ? [
+          { to: "/verifier/documents", label: t.navVerifierQueue },
+          { to: "/verifier/dashboard", label: t.navDashboard },
+          { to: "/verifier/history", label: t.navHistory },
+        ]
+      : [
+          { to: "/uploader/upload", label: t.navUpload },
+          { to: "/uploader/dashboard", label: t.navDashboard },
+          { to: "/uploader/history", label: t.navHistory },
+        ];
 
   return (
     <header className="bg-white border-b border-brand-border">

@@ -389,8 +389,13 @@ export const VerifierQueuePage: React.FC = () => {
                         <td className="py-3.5 px-4 text-[13px] text-brand-muted whitespace-nowrap">
                           {formatDateIST(item.uploaded_at, language, true)}
                         </td>
-                        <td className="py-3.5 px-4 text-[13px] text-brand-900 whitespace-nowrap font-mono">
-                          {item.uploaded_by_employee_id || "—"}
+                        <td className="py-3.5 px-4 text-[13px] text-brand-900 whitespace-nowrap">
+                          <div className="font-medium">{item.uploader_name || item.uploaded_by_employee_id || "—"}</div>
+                          {item.uploader_name && item.uploaded_by_employee_id && (
+                            <div className="text-[11px] text-brand-muted font-mono">
+                              {item.uploaded_by_employee_id}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span

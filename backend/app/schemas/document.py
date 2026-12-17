@@ -50,7 +50,12 @@ class DocumentListItem(BaseModel):
     failure_message_en: Optional[str] = None
     failure_message_ka: Optional[str] = None
     uploader_name: Optional[str] = None
+    uploaded_by_employee_id: Optional[str] = None
     assigned_verifier_id: Optional[str] = None
+    assigned_verifier_name: Optional[str] = None
+    assigned_verifier_employee_id: Optional[str] = None
+    verifier_name: Optional[str] = None
+    verifier_employee_id: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -81,6 +86,8 @@ class DocumentDetailResponse(BaseModel):
     verification_status: VerificationStatus
     uploaded_at: datetime
     verified_at: Optional[datetime] = None
+    uploader_name: Optional[str] = None
+    uploaded_by_employee_id: Optional[str] = None
     failure_message_en: Optional[str] = None
     failure_message_ka: Optional[str] = None
     timeline: List[DocumentTimelineStep]
@@ -115,6 +122,7 @@ class VerifierAwaitingItem(BaseModel):
     document_type: str
     original_filename: str
     uploaded_at: datetime
+    uploader_name: Optional[str] = None
     uploaded_by_employee_id: Optional[str] = None
     fields_to_check: int = 0
     overall_confidence: Optional[float] = None
@@ -148,7 +156,10 @@ class VerifierHistoryItem(BaseModel):
     verification_status: str
     processing_status: str
     history_status: str
+    uploader_name: Optional[str] = None
     uploader_employee_id: Optional[str] = None
+    verifier_name: Optional[str] = None
+    verifier_employee_id: Optional[str] = None
 
 
 class VerifierHistoryResponse(BaseModel):

@@ -32,6 +32,8 @@ export const LoginPage: React.FC = () => {
         navigate("/uploader");
       } else if (profile.role === "VERIFIER") {
         navigate("/verifier");
+      } else if (profile.role === "ADMIN") {
+        navigate("/admin/dashboard");
       } else {
         navigate("/");
       }

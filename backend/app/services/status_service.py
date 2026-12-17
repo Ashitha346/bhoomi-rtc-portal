@@ -338,3 +338,40 @@ def build_uploader_timeline(db: Session, doc: Document) -> List[Dict[str, Any]]:
         "timestamp": verified_at if badge == "VERIFIED" else None,
     })
     return steps
+
+
+def get_verifier_identity(
+    db: Session,
+    doc: Document,
+    action_row: Optional[VerificationHistory] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return (verifier_name, verifier_employee_id) for the verifier who verified or acted on a document."""
+    if doc.assigned_verifier and doc.processing_status == ProcessingStatus.VERIFIED:
+        return doc.assigned_verifier.full_name, doc.assigned_verifier.employee_id
+
+    row = action_row
+    if row is None:
+        row = (
+            db.query(VerificationHistory)
+            .filter(
+                VerificationHistory.document_id == doc.id,
+                VerificationHistory.action.in_(
+                    [
+                        "VERIFY",
+                        "VERIFIED",
+                        "SUBMITTED",
+                        "SUBMIT_VERIFICATION",
+                        "NOT_ON_DOCUMENT",
+                        "RETURN_REPROCESS",
+                        "REQUEST_CLEARER_SCAN",
+                    ]
+                ),
+            )
+            .order_by(desc(VerificationHistory.created_at))
+            .first()
+        )
+    if row and row.verifier:
+        return row.verifier.full_name, row.verifier.employee_id
+    if doc.assigned_verifier:
+        return doc.assigned_verifier.full_name, doc.assigned_verifier.employee_id
+    return None, None

@@ -36,6 +36,7 @@ from backend.app.schemas.verification import (
 )
 from backend.app.routers.auth import require_verifier
 from backend.app.services.audit_service import log_audit
+from backend.app.services.status_service import get_verified_timestamp, get_verifier_identity
 from backend.app.worker import wake_worker
 
 router = APIRouter(prefix="/api/v1/verification", tags=["Verification"])
@@ -122,6 +123,7 @@ def get_verification_queue(
         overall_conf = ocr_row.overall_confidence if ocr_row else None
 
         verifier_name = d.assigned_verifier.full_name if d.assigned_verifier else None
+        verifier_emp_id = d.assigned_verifier.employee_id if d.assigned_verifier else None
         uploader_name = d.uploaded_by.full_name if d.uploaded_by else None
 
         items.append(
@@ -134,6 +136,7 @@ def get_verification_queue(
                 claimed_at=d.claimed_at,
                 assigned_verifier_id=d.assigned_verifier_id,
                 assigned_verifier_name=verifier_name,
+                assigned_verifier_employee_id=verifier_emp_id,
                 claimed_by_me=claimed_by_me,
                 processing_status=d.processing_status.value if hasattr(d.processing_status, "value") else str(d.processing_status),
                 verification_status=d.verification_status.value if hasattr(d.verification_status, "value") else str(d.verification_status),
@@ -338,6 +341,7 @@ def get_verification_workspace(
             "id": h.id,
             "verifier_id": h.verifier_id,
             "verifier_name": h.verifier.full_name if h.verifier else "Unknown",
+            "verifier_employee_id": h.verifier.employee_id if h.verifier else None,
             "field_key": h.field_key,
             "previous_value": h.previous_value,
             "new_value": h.new_value,
@@ -348,6 +352,9 @@ def get_verification_workspace(
         for h in history_db
     ]
 
+    verified_at = get_verified_timestamp(db, doc)
+    verifier_name, verifier_emp_id = get_verifier_identity(db, doc)
+
     return VerificationWorkspaceResponse(
         document_id=doc.id,
         original_filename=doc.original_filename,
@@ -355,10 +362,15 @@ def get_verification_workspace(
         mime_type=doc.mime_type,
         file_size=doc.file_size,
         uploaded_at=doc.uploaded_at,
+        uploader_name=doc.uploaded_by.full_name if doc.uploaded_by else None,
         uploaded_by_employee_id=doc.uploaded_by.employee_id if doc.uploaded_by else None,
         claimed_at=doc.claimed_at,
         assigned_verifier_id=doc.assigned_verifier_id,
         assigned_verifier_name=doc.assigned_verifier.full_name if doc.assigned_verifier else None,
+        assigned_verifier_employee_id=doc.assigned_verifier.employee_id if doc.assigned_verifier else None,
+        verified_at=verified_at,
+        verifier_name=verifier_name,
+        verifier_employee_id=verifier_emp_id,
         processing_status=doc.processing_status.value if hasattr(doc.processing_status, "value") else str(doc.processing_status),
         verification_status=doc.verification_status.value if hasattr(doc.verification_status, "value") else str(doc.verification_status),
         page_count=page_count,

@@ -28,6 +28,7 @@ from backend.app.services.document_classifier import normalize_document_type, UP
 from backend.app.services.status_service import (
     resolve_lifecycle_status,
     get_verified_timestamp,
+    get_verifier_identity,
     get_latest_failure_reason,
     build_uploader_timeline,
     ist_day_bounds,
@@ -285,6 +286,9 @@ def list_documents(
         resolved = resolve_lifecycle_status(d)
         verified_at = get_verified_timestamp(db, d)
         failure_msg = get_latest_failure_reason(db, d)
+        verifier_name, verifier_emp_id = (
+            (None, None) if is_uploader else get_verifier_identity(db, d)
+        )
 
         result_items.append(
             DocumentListItem(
@@ -302,7 +306,16 @@ def list_documents(
                 failure_message_en=failure_msg["en"] if failure_msg else None,
                 failure_message_ka=failure_msg["ka"] if failure_msg else None,
                 uploader_name=d.uploaded_by.full_name if d.uploaded_by else "Unknown",
+                uploaded_by_employee_id=d.uploaded_by.employee_id if d.uploaded_by else None,
                 assigned_verifier_id=None if is_uploader else d.assigned_verifier_id,
+                assigned_verifier_name=(
+                    None if is_uploader else (d.assigned_verifier.full_name if d.assigned_verifier else None)
+                ),
+                assigned_verifier_employee_id=(
+                    None if is_uploader else (d.assigned_verifier.employee_id if d.assigned_verifier else None)
+                ),
+                verifier_name=verifier_name,
+                verifier_employee_id=verifier_emp_id,
             )
         )
 
@@ -355,6 +368,8 @@ def get_document(
         verification_status=VerificationStatus(resolved["verification_status"]),
         uploaded_at=doc.uploaded_at,
         verified_at=verified_at,
+        uploader_name=doc.uploaded_by.full_name if doc.uploaded_by else "Unknown",
+        uploaded_by_employee_id=doc.uploaded_by.employee_id if doc.uploaded_by else None,
         failure_message_en=failure_msg["en"] if failure_msg else None,
         failure_message_ka=failure_msg["ka"] if failure_msg else None,
         timeline=timeline,

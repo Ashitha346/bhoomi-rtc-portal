@@ -10,9 +10,11 @@ export interface VerifierQueueItem {
   claimed_at?: string | null;
   assigned_verifier_id?: string | null;
   assigned_verifier_name?: string | null;
+  assigned_verifier_employee_id?: string | null;
   claimed_by_me: boolean;
   processing_status: string;
   verification_status: string;
+  uploader_name?: string | null;
   uploaded_by_employee_id?: string | null;
   overall_confidence?: number | null;
   needs_review_count: number;
@@ -24,6 +26,7 @@ export interface VerifierAwaitingItem {
   document_type: string;
   original_filename: string;
   uploaded_at: string;
+  uploader_name?: string | null;
   uploaded_by_employee_id?: string | null;
   fields_to_check: number;
   overall_confidence?: number | null;
@@ -63,7 +66,10 @@ export interface VerifierHistoryItem {
   verification_status: string;
   processing_status: string;
   history_status: "verified" | "sent_back" | string;
+  uploader_name?: string | null;
   uploader_employee_id?: string | null;
+  verifier_name?: string | null;
+  verifier_employee_id?: string | null;
 }
 
 export async function claimAndOpenDocument(

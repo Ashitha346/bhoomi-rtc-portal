@@ -1,6 +1,6 @@
 import React from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AuthProvider, useAuth, type Role } from "./context/AuthContext";
 import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 import { Header } from "./components/Header";
 import { LoginPage } from "./pages/LoginPage";
@@ -11,9 +11,16 @@ import { VerifierQueuePage } from "./pages/VerifierQueuePage";
 import { VerifierDashboardPage } from "./pages/VerifierDashboardPage";
 import { VerifierHistoryPage } from "./pages/VerifierHistoryPage";
 import { VerificationWorkspace } from "./pages/VerificationWorkspace";
+import { AdminDashboardPage } from "./pages/AdminDashboardPage";
+
+function getRoleHome(role: Role): string {
+  if (role === "ADMIN") return "/admin/dashboard";
+  if (role === "VERIFIER") return "/verifier/documents";
+  return "/uploader/upload";
+}
 
 const ProtectedRoute: React.FC<{
-  allowedRole: "UPLOADER" | "VERIFIER";
+  allowedRole: Role;
   children: React.ReactNode;
 }> = ({ allowedRole, children }) => {
   const { employee, isLoading } = useAuth();
@@ -32,8 +39,7 @@ const ProtectedRoute: React.FC<{
   }
 
   if (employee.role !== allowedRole) {
-    // Redirect to the appropriate landing page for their role
-    return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier/documents"} replace />;
+    return <Navigate to={getRoleHome(employee.role)} replace />;
   }
 
   return <>{children}</>;
@@ -54,7 +60,7 @@ const RootRedirect: React.FC = () => {
     return <Navigate to="/login" replace />;
   }
 
-  return <Navigate to={employee.role === "UPLOADER" ? "/uploader/upload" : "/verifier/documents"} replace />;
+  return <Navigate to={getRoleHome(employee.role)} replace />;
 };
 
 export const AppContent: React.FC = () => {
@@ -62,7 +68,9 @@ export const AppContent: React.FC = () => {
   const isLoginPage = location.pathname === "/login";
   const isWorkspacePage = location.pathname.startsWith("/verifier/workspace");
   const isTerraShellRoute =
-    location.pathname.startsWith("/uploader") || location.pathname.startsWith("/verifier");
+    location.pathname.startsWith("/uploader") ||
+    location.pathname.startsWith("/verifier") ||
+    location.pathname.startsWith("/admin");
 
   return (
     <div
@@ -136,6 +144,15 @@ export const AppContent: React.FC = () => {
             element={
               <ProtectedRoute allowedRole="VERIFIER">
                 <VerificationWorkspace />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
+          <Route
+            path="/admin/dashboard"
+            element={
+              <ProtectedRoute allowedRole="ADMIN">
+                <AdminDashboardPage />
               </ProtectedRoute>
             }
           />

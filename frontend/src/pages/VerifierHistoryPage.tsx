@@ -30,7 +30,12 @@ export const VerifierHistoryPage: React.FC = () => {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [statusFilter, setStatusFilter] = useState(
-    initialStatus === "verified" || initialStatus === "sent_back" ? initialStatus : "all"
+    initialStatus === "verified" ||
+      initialStatus === "sent_back" ||
+      initialStatus === "rejected" ||
+      initialStatus === "pending"
+      ? initialStatus
+      : "all"
   );
   const [uploaderFilter, setUploaderFilter] = useState("all");
   const [sortBy, setSortBy] = useState<SortCol>("completed_at");
@@ -61,6 +66,7 @@ export const VerifierHistoryPage: React.FC = () => {
       const params = new URLSearchParams({
         page: String(page),
         page_size: String(pageSize),
+        scope: "all",
         sort_by: sortBy,
         sort_dir: sortDir,
       });
@@ -212,8 +218,10 @@ export const VerifierHistoryPage: React.FC = () => {
             className="w-full h-[38px] px-3 border border-brand-border rounded-[6px] bg-white text-[13px] text-brand-900 focus:outline-none focus:border-brand-500"
           >
             <option value="all">{t.filterAllStatusesShort}</option>
+            <option value="pending">{t.adminStatusPending}</option>
             <option value="verified">{t.chipVerified}</option>
             <option value="sent_back">{t.statusSentBack}</option>
+            <option value="rejected">{t.adminStatusRejected}</option>
           </select>
         </div>
 
@@ -323,6 +331,8 @@ export const VerifierHistoryPage: React.FC = () => {
                       documentTypes
                     );
                     const isVerified = item.history_status === "verified";
+                    const isRejected = item.history_status === "rejected";
+                    const isPending = item.history_status === "pending";
                     return (
                       <tr
                         key={item.document_id}
@@ -339,12 +349,22 @@ export const VerifierHistoryPage: React.FC = () => {
                           <div className="text-sm font-medium text-brand-900 break-all">
                             {item.original_filename}
                           </div>
-                          <div className="mt-1 flex items-center gap-2 text-xs text-brand-muted">
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-brand-muted">
                             <span className="inline-block px-1.5 py-0.5 rounded-[4px] bg-[#EEF2DD] text-[#2E4A27] text-[11px] font-medium">
                               {typeLabel}
                             </span>
-                            {item.uploader_employee_id && (
-                              <span className="font-mono">{item.uploader_employee_id}</span>
+                            {(item.uploader_name || item.uploader_employee_id) && (
+                              <span>
+                                {item.uploader_name || item.uploader_employee_id}
+                                {item.uploader_name && item.uploader_employee_id && (
+                                  <span className="font-mono"> ({item.uploader_employee_id})</span>
+                                )}
+                              </span>
+                            )}
+                            {item.verifier_employee_id && (
+                              <span className="font-mono text-[11px]">
+                                · {item.verifier_name ? `${item.verifier_name} (${item.verifier_employee_id})` : item.verifier_employee_id}
+                              </span>
                             )}
                           </div>
                         </td>
@@ -361,10 +381,20 @@ export const VerifierHistoryPage: React.FC = () => {
                             className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
                               isVerified
                                 ? "bg-[#E3F1D6] text-[#1E5410]"
-                                : "bg-[#FFF3CD] text-[#7A5200]"
+                                : isRejected
+                                  ? "bg-[#FBE4E1] text-[#8E1B10]"
+                                  : isPending
+                                    ? "bg-[#EEF2DD] text-[#2E4A27]"
+                                    : "bg-[#FFF3CD] text-[#7A5200]"
                             }`}
                           >
-                            {isVerified ? t.badgeVERIFIED : t.statusSentBack}
+                            {isVerified
+                              ? t.badgeVERIFIED
+                              : isRejected
+                                ? t.adminStatusRejected
+                                : isPending
+                                  ? t.adminStatusPending
+                                  : t.statusSentBack}
                           </span>
                         </td>
                       </tr>

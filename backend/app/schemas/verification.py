@@ -54,6 +54,7 @@ class VerificationQueueItem(BaseModel):
     claimed_at: Optional[datetime] = None
     assigned_verifier_id: Optional[str] = None
     assigned_verifier_name: Optional[str] = None
+    assigned_verifier_employee_id: Optional[str] = None
     claimed_by_me: bool = False
     processing_status: str
     verification_status: str
@@ -90,10 +91,15 @@ class VerificationWorkspaceResponse(BaseModel):
     mime_type: str
     file_size: int
     uploaded_at: datetime
+    uploader_name: Optional[str] = None
     uploaded_by_employee_id: Optional[str] = None
     claimed_at: Optional[datetime] = None
     assigned_verifier_id: Optional[str] = None
     assigned_verifier_name: Optional[str] = None
+    assigned_verifier_employee_id: Optional[str] = None
+    verified_at: Optional[datetime] = None
+    verifier_name: Optional[str] = None
+    verifier_employee_id: Optional[str] = None
     processing_status: str
     verification_status: str
     page_count: int = 1

@@ -76,6 +76,17 @@ def require_verifier(
         )
     return current_employee
 
+def require_admin(
+    current_employee: Employee = Depends(get_current_employee)
+) -> Employee:
+    """Dependency: Restrict access strictly to ADMIN role."""
+    if current_employee.role != EmployeeRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Admin role required",
+        )
+    return current_employee
+
 @router.post("/login", response_model=TokenResponse)
 def login(
     login_data: LoginRequest,

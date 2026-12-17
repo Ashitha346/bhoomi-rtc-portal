@@ -25,6 +25,7 @@ from backend.app.services.status_service import (
     ensure_aware_utc,
     get_ist_period_starts,
     get_verified_timestamp,
+    get_verifier_identity,
     resolve_lifecycle_status,
 )
 
@@ -316,6 +317,7 @@ def get_verifier_analytics(
                 document_type=d.document_type,
                 original_filename=d.original_filename,
                 uploaded_at=d.uploaded_at,
+                uploader_name=d.uploaded_by.full_name if d.uploaded_by else None,
                 uploaded_by_employee_id=d.uploaded_by.employee_id if d.uploaded_by else None,
                 fields_to_check=ftc,
                 overall_confidence=ocr_row.overall_confidence if ocr_row else None,
@@ -350,6 +352,7 @@ def get_verifier_history(
     uploaded_by: Optional[str] = Query(None),
     uploader_code: Optional[str] = Query(None),
     document_id: Optional[str] = Query(None),
+    scope: str = Query("mine"),
     sort_by: str = Query("completed_at"),
     sort_dir: str = Query("desc"),
     page: int = Query(1, ge=1),
@@ -357,44 +360,48 @@ def get_verifier_history(
     current_employee: Employee = Depends(require_verifier),
     db: Session = Depends(get_db),
 ):
-    """Retrieve documents on which the current verifier has acted
-    (verified, returned for reprocessing, or sent back for clearer scan).
-    Never includes failed or unassigned queue documents, and omits assigned verifier details.
+    """Retrieve verification history.
+    When scope='all', returns documents across ALL uploaders and verifiers including
+    pending, verified, sent-back, and rejected records.
+    Default scope='mine' returns records acted on by the current verifier.
     """
     tz = get_app_tz()
     user_id = current_employee.id
+    scope_all = (scope or "mine").strip().lower() == "all"
 
     acted_actions = ["VERIFY", "VERIFIED", "SUBMITTED", "SUBMIT_VERIFICATION", "NOT_ON_DOCUMENT", "RETURN_REPROCESS", "REQUEST_CLEARER_SCAN"]
-    hist_rows = (
-        db.query(VerificationHistory)
-        .filter(
-            VerificationHistory.verifier_id == user_id,
-            VerificationHistory.action.in_(acted_actions),
-        )
-        .order_by(desc(VerificationHistory.created_at))
-        .all()
+    hist_query = db.query(VerificationHistory).filter(
+        VerificationHistory.action.in_(acted_actions)
     )
+    if not scope_all:
+        hist_query = hist_query.filter(VerificationHistory.verifier_id == user_id)
+    hist_rows = hist_query.order_by(desc(VerificationHistory.created_at)).all()
 
     latest_action_by_doc = {}
     for row in hist_rows:
         if row.document_id not in latest_action_by_doc:
             latest_action_by_doc[row.document_id] = row
 
-    verified_by_me_ids = {
-        r[0]
-        for r in db.query(Document.id)
-        .filter(
-            Document.assigned_verifier_id == user_id,
-            Document.processing_status == ProcessingStatus.VERIFIED,
-        )
-        .all()
-    }
+    if scope_all:
+        docs = db.query(Document).all()
+        if not docs:
+            return VerifierHistoryResponse(total=0, items=[], page=page, page_size=page_size, uploader_options=[])
+    else:
+        verified_by_me_ids = {
+            r[0]
+            for r in db.query(Document.id)
+            .filter(
+                Document.assigned_verifier_id == user_id,
+                Document.processing_status == ProcessingStatus.VERIFIED,
+            )
+            .all()
+        }
 
-    candidate_ids = set(latest_action_by_doc.keys()) | verified_by_me_ids
-    if not candidate_ids:
-        return VerifierHistoryResponse(total=0, items=[], page=page, page_size=page_size, uploader_options=[])
+        candidate_ids = set(latest_action_by_doc.keys()) | verified_by_me_ids
+        if not candidate_ids:
+            return VerifierHistoryResponse(total=0, items=[], page=page, page_size=page_size, uploader_options=[])
 
-    docs = db.query(Document).filter(Document.id.in_(candidate_ids)).all()
+        docs = db.query(Document).filter(Document.id.in_(candidate_ids)).all()
 
     q_clean = (q or document_id or "").strip().lower() or None
     up_clean = (uploaded_by or uploader_code or "").strip()
@@ -414,15 +421,26 @@ def get_verifier_history(
         ver_val = d.verification_status.value if hasattr(d.verification_status, "value") else str(d.verification_status)
         act_row = latest_action_by_doc.get(d.id)
 
-        # Determine outcome status for this verifier
+        # Determine outcome status
         if d.processing_status == ProcessingStatus.VERIFIED:
             history_status = "verified"
             completed_dt = get_verified_timestamp(db, d)
-        elif act_row and act_row.action in ("RETURN_REPROCESS", "REQUEST_CLEARER_SCAN"):
+        elif d.processing_status == ProcessingStatus.REUPLOAD_REQUIRED or (
+            act_row and act_row.action in ("RETURN_REPROCESS", "REQUEST_CLEARER_SCAN")
+        ):
             history_status = "sent_back"
-            completed_dt = ensure_aware_utc(act_row.created_at)
+            completed_dt = ensure_aware_utc(act_row.created_at) if act_row else ensure_aware_utc(d.updated_at or d.uploaded_at)
+        elif scope_all and (
+            d.processing_status == ProcessingStatus.PROCESSING_FAILED
+            or d.verification_status == VerificationStatus.FAILED
+        ):
+            history_status = "rejected"
+            completed_dt = ensure_aware_utc(d.updated_at or d.uploaded_at)
+        elif scope_all:
+            history_status = "pending"
+            completed_dt = ensure_aware_utc(d.updated_at or d.uploaded_at)
         else:
-            # Exclude anything that didn't end in verified or sent_back
+            # Default scope='mine': exclude anything that didn't end in verified or sent_back
             continue
 
         # Status filter
@@ -432,6 +450,12 @@ def get_verifier_history(
                     continue
             elif status_clean in ("sent_back", "returned"):
                 if history_status != "sent_back":
+                    continue
+            elif status_clean in ("rejected", "failed"):
+                if history_status != "rejected":
+                    continue
+            elif status_clean in ("pending",):
+                if history_status != "pending":
                     continue
             else:
                 if proc_val.lower() != status_clean and ver_val.lower() != status_clean:
@@ -453,6 +477,7 @@ def get_verifier_history(
         elif date_from or date_to:
             continue
 
+        verifier_name, verifier_emp_id = get_verifier_identity(db, d, act_row)
         matched_items.append(
             VerifierHistoryItem(
                 document_id=d.id,
@@ -464,7 +489,10 @@ def get_verifier_history(
                 verification_status=ver_val,
                 processing_status=proc_val,
                 history_status=history_status,
+                uploader_name=d.uploaded_by.full_name if d.uploaded_by else None,
                 uploader_employee_id=emp_code,
+                verifier_name=verifier_name,
+                verifier_employee_id=verifier_emp_id,
             )
         )
 

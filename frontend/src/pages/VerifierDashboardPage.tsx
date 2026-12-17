@@ -445,6 +445,14 @@ export const VerifierDashboardPage: React.FC = () => {
                           <span>
                             {t.colUploaded} {formatDateIST(doc.uploaded_at, language, true)}
                           </span>
+                          {(doc.uploader_name || doc.uploaded_by_employee_id) && (
+                            <span className="font-mono">
+                              ·{" "}
+                              {doc.uploader_name
+                                ? `${doc.uploader_name}${doc.uploaded_by_employee_id ? ` (${doc.uploaded_by_employee_id})` : ""}`
+                                : doc.uploaded_by_employee_id}
+                            </span>
+                          )}
                         </div>
                       </div>
 
